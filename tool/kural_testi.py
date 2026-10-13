@@ -59,9 +59,10 @@ def kullanici(eposta):
 
 
 def yaz(token, yollar_ve_veri, sunucu_zamani=(), dizi_ekle=None, guncelle=False, sil=(),
-        guncellenecek=()):
+        guncellenecek=(), maske=None):
     """Tek bir commit (batch) gönderir; HTTP durum kodunu döner.
-    guncelle=True hepsini, guncellenecek=[yol] yalnızca o belgeleri günceller."""
+    guncelle=True hepsini, guncellenecek=[yol] yalnızca o belgeleri günceller.
+    maske={yol: [alan]} güncelleme maskesini elle verir (ör. harita anahtarı silmek)."""
     yazimlar = []
     for yol, veri in yollar_ve_veri:
         guncelle_bu = guncelle or yol in guncellenecek
@@ -74,7 +75,7 @@ def yaz(token, yollar_ve_veri, sunucu_zamani=(), dizi_ekle=None, guncelle=False,
         if donusum:
             w["updateTransforms"] = donusum
         if guncelle_bu:
-            w["updateMask"] = {"fieldPaths": list(veri.keys())}
+            w["updateMask"] = {"fieldPaths": (maske or {}).get(yol, list(veri.keys()))}
             w["currentDocument"] = {"exists": True}
         yazimlar.append(w)
     for yol in sil:
@@ -226,19 +227,61 @@ def main():
                 ("sunucular/s3/kanallar/k1", {"ad": "genel", "sira": 0})])
     yaz(t_can, [("sunucular/s3", {"sonKod": "QQQQ2222"})],
         dizi_ekle=("sunucular/s3", "uyeler", can), guncelle=True)
-    bekle("üye mesajla birlikte kanalın sonMesaj'ını günceller",
-          yaz(t_can, [("sunucular/s3/kanallar/k1/mesajlar/m1",
-                       {"yazar": can, "yazarAd": "Can", "metin": "selam"}),
-                      ("sunucular/s3/kanallar/k1", {})],
-              guncellenecek=["sunucular/s3/kanallar/k1"],
-              sunucu_zamani=[("sunucular/s3/kanallar/k1/mesajlar/m1", "zaman"),
-                             ("sunucular/s3/kanallar/k1", "sonMesaj")]), True)
-    bekle("üye kanal adını sonMesaj kılıfıyla değiştiremez",
-          yaz(t_can, [("sunucular/s3/kanallar/k1", {"ad": "hack"})], guncelle=True,
-              sunucu_zamani=[("sunucular/s3/kanallar/k1", "sonMesaj")]), False)
-    bekle("üye olmayan sonMesaj'ı oynatamaz",
-          yaz(t_kotu, [("sunucular/s3/kanallar/k1", {})], guncelle=True,
-              sunucu_zamani=[("sunucular/s3/kanallar/k1", "sonMesaj")]), False)
+    def kanal_mesaji(token, uid, ad, mid, kanal="k1", sunucu_kanal=None):
+        """Mesaj + sunucunun kanalSon zamanı tek batch (istemcinin yaptığı gibi)."""
+        sk = sunucu_kanal or kanal
+        return yaz(token, [(f"sunucular/s3/kanallar/{kanal}/mesajlar/{mid}",
+                            {"yazar": uid, "yazarAd": ad, "metin": "selam"}),
+                           ("sunucular/s3", {"sonKanal": sk})],
+                   guncellenecek=["sunucular/s3"],
+                   maske={"sunucular/s3": ["sonKanal", f"kanalSon.{sk}"]},
+                   sunucu_zamani=[(f"sunucular/s3/kanallar/{kanal}/mesajlar/{mid}", "zaman"),
+                                  ("sunucular/s3", f"kanalSon.{sk}")])
+
+    bekle("üye mesajla birlikte sunucunun kanalSon'unu günceller",
+          kanal_mesaji(t_can, can, "Can", "m1"), True)
+    bekle("var olmayan kanal için kanalSon yazılamaz",
+          kanal_mesaji(t_can, can, "Can", "m2", sunucu_kanal="yok"), False)
+    bekle("kanalSon'a elle (eski) zaman yazılamaz",
+          yaz(t_can, [("sunucular/s3", {"sonKanal": "k1", "kanalSon": {"k1": SAHTE_ZAMAN}})],
+              guncelle=True), False)
+    bekle("üye kanalSon kılıfıyla sunucu adını değiştiremez",
+          yaz(t_can, [("sunucular/s3", {"sonKanal": "k1", "ad": "hack"})],
+              guncelle=True, sunucu_zamani=[("sunucular/s3", "kanalSon.k1")]), False)
+    bekle("üye olmayan kanalSon'u oynatamaz",
+          yaz(t_kotu, [("sunucular/s3", {"sonKanal": "k1"})], guncelle=True,
+              maske={"sunucular/s3": ["sonKanal", "kanalSon.k1"]},
+              sunucu_zamani=[("sunucular/s3", "kanalSon.k1")]), False)
+    bekle("üye kanal belgesine dokunamaz",
+          yaz(t_can, [("sunucular/s3/kanallar/k1", {"sonMesaj": SAHTE_ZAMAN})], guncelle=True), False)
+    bekle("üye kanalSon'dan anahtar silemez",
+          yaz(t_can, [("sunucular/s3", {})], guncelle=True,
+              maske={"sunucular/s3": ["kanalSon.k1"]}), False)
+    bekle("sahip kanalı silerken kanalSon anahtarını da siler",
+          yaz(t_ali, [("sunucular/s3", {})], guncellenecek=["sunucular/s3"],
+              maske={"sunucular/s3": ["kanalSon.k1"]}, sil=["sunucular/s3/kanallar/k1"]), True)
+    yaz(t_ali, [("sunucular/s3/kanallar/k1", {"ad": "genel", "sira": 0})])
+
+    # ---------- Yazıyor göstergesi ----------
+    bekle("üye 'yazıyor' işaretini koyar",
+          yaz(t_can, [(f"sunucular/s3/kanallar/k1/yazanlar/{can}", {})],
+              sunucu_zamani=[(f"sunucular/s3/kanallar/k1/yazanlar/{can}", "zaman")]), True)
+    bekle("başkası adına 'yazıyor' koyamaz",
+          yaz(t_can, [(f"sunucular/s3/kanallar/k1/yazanlar/{ali}", {})],
+              sunucu_zamani=[(f"sunucular/s3/kanallar/k1/yazanlar/{ali}", "zaman")]), False)
+    bekle("'yazıyor' zamanı elle yazılamaz",
+          yaz(t_can, [(f"sunucular/s3/kanallar/k1/yazanlar/{can}", {"zaman": SAHTE_ZAMAN})]), False)
+    bekle("üye olmayan 'yazıyor' koyamaz",
+          yaz(t_kotu, [(f"sunucular/s3/kanallar/k1/yazanlar/{kotu}", {})],
+              sunucu_zamani=[(f"sunucular/s3/kanallar/k1/yazanlar/{kotu}", "zaman")]), False)
+    bekle("üye yazanları görür",
+          oku(t_ali, f"sunucular/s3/kanallar/k1/yazanlar/{can}"), True)
+    bekle("üye olmayan yazanları göremez",
+          oku(t_kotu, f"sunucular/s3/kanallar/k1/yazanlar/{can}"), False)
+    bekle("başkasının 'yazıyor' işaretini silemez",
+          yaz(t_ali, [], sil=[f"sunucular/s3/kanallar/k1/yazanlar/{can}"]), False)
+    bekle("kendi 'yazıyor' işaretini siler",
+          yaz(t_can, [], sil=[f"sunucular/s3/kanallar/k1/yazanlar/{can}"]), True)
     bekle("kendi okuma işaretini yazar",
           yaz(t_can, [(f"kullanicilar/{can}/okunan/s3_k1", {})],
               sunucu_zamani=[(f"kullanicilar/{can}/okunan/s3_k1", "zaman")]), True)
@@ -299,6 +342,11 @@ def main():
     bekle("karşı tarafın okundu işaretini değiştiremez",
           yaz(t_ayse, [(f"dmler/{cid}", {})], guncelle=True,
               sunucu_zamani=[(f"dmler/{cid}", f"okundu.`{can}`")]), False)
+    bekle("arkadaş DM'de 'yazıyor' koyar",
+          yaz(t_ayse, [(f"dmler/{cid}/yazanlar/{ayse}", {})],
+              sunucu_zamani=[(f"dmler/{cid}/yazanlar/{ayse}", "zaman")]), True)
+    bekle("karşı taraf DM'de yazanı görür", oku(t_can, f"dmler/{cid}/yazanlar/{ayse}"), True)
+    bekle("üçüncü kişi DM'de yazanı göremez", oku(t_kotu, f"dmler/{cid}/yazanlar/{ayse}"), False)
     bekle("karşı tarafın mesajını silemez",
           yaz(t_ayse, [], sil=[f"dmler/{cid}/mesajlar/m1"]), False)
     bekle("arkadaşlıktan çıkarır",
@@ -307,6 +355,45 @@ def main():
           yaz(t_can, [(f"dmler/{cid}/mesajlar/m2",
                        {"yazar": can, "yazarAd": "Can", "metin": "hey"})],
               sunucu_zamani=[(f"dmler/{cid}/mesajlar/m2", "zaman")]), False)
+
+    bekle("arkadaşlık bitince DM'de 'yazıyor' konamaz",
+          yaz(t_can, [(f"dmler/{cid}/yazanlar/{can}", {})],
+              sunucu_zamani=[(f"dmler/{cid}/yazanlar/{can}", "zaman")]), False)
+
+    # ---------- Engelleme ----------
+    def engelle(token, kim, hedef, zaman=None):
+        yol = f"kullanicilar/{kim}/engellenen/{hedef}"
+        if zaman is not None:
+            return yaz(token, [(yol, {"zaman": zaman})])
+        return yaz(token, [(yol, {})], sunucu_zamani=[(yol, "zaman")])
+
+    def istek_gonder(token, gonderen):
+        return yaz(token, [(f"arkadasliklar/{cid}", {"uyeler": cift, "gonderen": gonderen,
+                                                     "durum": "bekliyor"})])
+
+    bekle("arkadaşlık isteği tekrar gönderilir", istek_gonder(t_can, can), True)
+    bekle("engelleme + bekleyen isteği silme tek batch",
+          yaz(t_ayse, [(f"kullanicilar/{ayse}/engellenen/{can}", {})],
+              sunucu_zamani=[(f"kullanicilar/{ayse}/engellenen/{can}", "zaman")],
+              sil=[f"arkadasliklar/{cid}"]), True)
+    bekle("engellenen, engelleyene istek gönderemez", istek_gonder(t_can, can), False)
+    bekle("engelleyen de istek gönderemez (önce engeli kaldırmalı)",
+          istek_gonder(t_ayse, ayse), False)
+    bekle("engellenen engel listesini göremez",
+          oku(t_can, f"kullanicilar/{ayse}/engellenen/{can}"), False)
+    bekle("kendi engel listesini görür",
+          oku(t_ayse, f"kullanicilar/{ayse}/engellenen/{can}"), True)
+    bekle("başkası adına engel koyamaz", engelle(t_kotu, ayse, kotu), False)
+    bekle("kendini engelleyemez", engelle(t_kotu, kotu, kotu), False)
+    bekle("engel zamanı elle yazılamaz", engelle(t_kotu, kotu, can, SAHTE_ZAMAN), False)
+    bekle("başkasının engelini kaldıramaz",
+          yaz(t_can, [], sil=[f"kullanicilar/{ayse}/engellenen/{can}"]), False)
+    bekle("engeli kaldırır",
+          yaz(t_ayse, [], sil=[f"kullanicilar/{ayse}/engellenen/{can}"]), True)
+    bekle("engel kalkınca istek gönderilir", istek_gonder(t_can, can), True)
+    engelle(t_can, can, ayse)
+    bekle("istek beklerken engellenirse kabul edilemez",
+          yaz(t_ayse, [(f"arkadasliklar/{cid}", {"durum": "kabul"})], guncelle=True), False)
 
     print(f"\n{sum(sonuclar)}/{len(sonuclar)} test geçti")
     sys.exit(0 if all(sonuclar) else 1)

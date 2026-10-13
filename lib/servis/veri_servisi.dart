@@ -229,8 +229,14 @@ class VeriServisi {
   Future<void> kanalOlustur(String sid, String ad, int sira) => _kanallar(sid)
       .add({'ad': ad, 'sira': sira, 'olusturma': FieldValue.serverTimestamp()});
 
+  /// Kanalı ve sunucudaki son mesaj kaydını birlikte siler.
   Future<void> kanalSil(String sid, String kid) =>
-      _kanallar(sid).doc(kid).delete();
+      (_db.batch()
+            ..delete(_kanallar(sid).doc(kid))
+            ..update(_sunucular.doc(sid), {
+              FieldPath(['kanalSon', kid]): FieldValue.delete(),
+            }))
+          .commit();
 
   /// Kanal adlarını Discord gibi küçük harf ve tireli yapar: "Oyun Sohbet" -> "oyun-sohbet".
   static String kanalAdiDuzelt(String ad) => ad
@@ -279,7 +285,8 @@ class VeriServisi {
   Stream<List<Mesaj>> mesajlar(String sid, String kid, {int adet = 100}) =>
       _mesajAkisi(_mesajlar(sid, kid), adet);
 
-  /// Mesajı yazar ve kanalın "son mesaj" zamanını günceller.
+  /// Mesajı yazar ve sunucudaki kanalSon zamanını günceller (bu sayede
+  /// diğer üyeler sunucu simgesinde okunmamış noktasını görür).
   Future<void> mesajGonder(
     String sid,
     String kid,
@@ -288,13 +295,42 @@ class VeriServisi {
   ) =>
       (_db.batch()
             ..set(_mesajlar(sid, kid).doc(), _mesajVerisi(metin, yazarAd))
-            ..update(_kanallar(sid).doc(kid), {
-              'sonMesaj': FieldValue.serverTimestamp(),
-            }))
+            ..update(_sunucular.doc(sid), {
+              'sonKanal': kid,
+              FieldPath(['kanalSon', kid]): FieldValue.serverTimestamp(),
+            })
+            ..delete(_kanallar(sid).doc(kid).collection('yazanlar').doc(uid)))
           .commit();
 
   Future<void> mesajSil(String sid, String kid, String mid) =>
       _mesajlar(sid, kid).doc(mid).delete();
+
+  // ---------- Yazıyor göstergesi ----------
+
+  CollectionReference<Map<String, dynamic>> kanalYazanlari(
+    String sid,
+    String kid,
+  ) => _kanallar(sid).doc(kid).collection('yazanlar');
+
+  CollectionReference<Map<String, dynamic>> dmYazanlari(String id) =>
+      _dmler.doc(id).collection('yazanlar');
+
+  /// Bu sohbette yazmakta olanlar (ben hariç): uid -> son "yazıyorum" zamanı.
+  Stream<Map<String, DateTime>> yazanlar(
+    CollectionReference<Map<String, dynamic>> ref,
+  ) => ref.snapshots().map(
+    (s) => {
+      for (final b in s.docs)
+        if (b.id != uid)
+          b.id: (b.data()['zaman'] as Timestamp?)?.toDate() ?? DateTime.now(),
+    },
+  );
+
+  Future<void> yaziyorum(CollectionReference<Map<String, dynamic>> ref) =>
+      ref.doc(uid).set({'zaman': FieldValue.serverTimestamp()});
+
+  Future<void> yazmayiBiraktim(CollectionReference<Map<String, dynamic>> ref) =>
+      ref.doc(uid).delete();
 
   // ---------- Arkadaşlar ----------
 
@@ -327,7 +363,8 @@ class VeriServisi {
       // Belge zaten varsa "set" güncelleme sayılır ve kurallar reddeder.
       if (e.code == 'permission-denied') {
         throw const LoncaHatasi(
-          'Zaten arkadaşsınız ya da bekleyen bir istek var.',
+          'İstek gönderilemedi: zaten arkadaşsınız, bekleyen bir istek var '
+          'ya da engelleme söz konusu.',
         );
       }
       rethrow;
@@ -339,6 +376,28 @@ class VeriServisi {
 
   /// Reddetme, geri çekme ve arkadaşlıktan çıkarma.
   Future<void> arkadaslikSil(String id) => _arkadasliklar.doc(id).delete();
+
+  // ---------- Engelleme ----------
+
+  CollectionReference<Map<String, dynamic>> get _engellenen =>
+      _kullanicilar.doc(uid).collection('engellenen');
+
+  /// Engellediğim kişilerin uid'leri. Liste yalnızca bana görünür.
+  Stream<Set<String>> engellenenler() =>
+      _engellenen.snapshots().map((s) => {for (final b in s.docs) b.id});
+
+  /// Engeller; varsa arkadaşlığı ya da bekleyen isteği de aynı anda siler.
+  /// [iliskiId] yalnızca aramızda bir arkadaşlık belgesi varsa verilmeli
+  /// (olmayan belgeyi silmeye kurallar izin vermez).
+  Future<void> engelle(String hedef, {String? iliskiId}) {
+    if (hedef == uid) throw const LoncaHatasi('Kendini engelleyemezsin.');
+    final batch = _db.batch()
+      ..set(_engellenen.doc(hedef), {'zaman': FieldValue.serverTimestamp()});
+    if (iliskiId != null) batch.delete(_arkadasliklar.doc(iliskiId));
+    return batch.commit();
+  }
+
+  Future<void> engeliKaldir(String hedef) => _engellenen.doc(hedef).delete();
 
   // ---------- Özel mesajlar ----------
 
@@ -394,7 +453,8 @@ class VeriServisi {
             'sonMesaj': onizleme,
             'sonZaman': FieldValue.serverTimestamp(),
             FieldPath(['okundu', uid]): FieldValue.serverTimestamp(),
-          }))
+          })
+          ..delete(dmYazanlari(id).doc(uid)))
         .commit();
   }
 

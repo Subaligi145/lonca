@@ -3,14 +3,18 @@ rules_version = '2';
 // Lonca veri modeli:
 //   kullanicilar/{uid}                       -> { ad, etiket, sonGorulme, olusturma }
 //   kullanicilar/{uid}/okunan/{sid_kid}      -> { zaman }   (kanal okuma işaretleri)
+//   kullanicilar/{uid}/engellenen/{hedef}    -> { zaman }   (yalnızca sahibi görür)
 //   kullaniciAdlari/{etiket}                 -> { uid }     (benzersiz kullanıcı adı)
-//   sunucular/{sid}                          -> { ad, sahip, davetKodu, uyeler[], olusturma }
-//   sunucular/{sid}/kanallar/{kid}           -> { ad, sira, sonMesaj, olusturma }
+//   sunucular/{sid}                          -> { ad, sahip, davetKodu, uyeler[], olusturma,
+//                                                 kanalSon{kid: t}, sonKanal }
+//   sunucular/{sid}/kanallar/{kid}           -> { ad, sira, olusturma }
 //   sunucular/{sid}/kanallar/{kid}/mesajlar  -> { yazar, yazarAd, metin, zaman }
+//   sunucular/{sid}/kanallar/{kid}/yazanlar/{uid} -> { zaman }   ("yazıyor..." göstergesi)
 //   davetler/{kod}                           -> { sunucuId }
 //   arkadasliklar/{a_b}                      -> { uyeler[a,b], gonderen, durum, olusturma }
 //   dmler/{a_b}                              -> { uyeler[a,b], sonMesaj, sonZaman, okundu{uid: t} }
 //   dmler/{a_b}/mesajlar                     -> { yazar, yazarAd, metin, zaman }
+//   dmler/{a_b}/yazanlar/{uid}               -> { zaman }
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -55,6 +59,19 @@ service cloud.firestore {
       return exists(a) && get(a).data.durum == 'kabul';
     }
 
+    // İki kişiden biri diğerini engellediyse arkadaşlık kurulamaz.
+    function engelYok(a, b) {
+      return !exists(/databases/$(database)/documents/kullanicilar/$(a)/engellenen/$(b))
+        && !exists(/databases/$(database)/documents/kullanicilar/$(b)/engellenen/$(a));
+    }
+
+    // "Yazıyor" işareti: yalnızca kendi adıma, sunucu saatiyle.
+    function gecerliYaziyor(yazan) {
+      return yazan == request.auth.uid
+        && request.resource.data.keys().hasOnly(['zaman'])
+        && request.resource.data.zaman == request.time;
+    }
+
     // Mesaj gövdesi kanal ve DM için ortak.
     function gecerliMesaj() {
       return request.resource.data.keys().hasOnly(['yazar', 'yazarAd', 'metin', 'zaman'])
@@ -97,6 +114,15 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['zaman'])
           && request.resource.data.zaman == request.time;
       }
+
+      // Engel listesi gizli: engellenen kişi engellendiğini göremez.
+      match /engellenen/{hedef} {
+        allow read, delete: if girisli() && request.auth.uid == uid;
+        allow create: if girisli() && request.auth.uid == uid && hedef != uid
+          && request.resource.data.keys().hasOnly(['zaman'])
+          && request.resource.data.zaman == request.time;
+        allow update: if false;
+      }
     }
 
     match /kullaniciAdlari/{etiket} {
@@ -137,13 +163,28 @@ service cloud.firestore {
         && request.resource.data.davetKodu is string
         && request.resource.data.davetKodu.size() == 8;
 
-      // Sahip: yalnızca adı değiştirebilir.
+      function kanalSon(veri) {
+        return veri.get('kanalSon', {});
+      }
+
+      // Sahip: adı değiştirir; kanal silerken kanalSon'dan yalnızca anahtar siler.
       // Davet koduyla katılma: kendini listenin sonuna ekler, doğru kodu yazar.
       // Ayrılma: üye kendini listeden çıkarır (sahip ayrılamaz, sunucuyu siler).
+      // Mesaj: üye, var olan tek bir kanalın kanalSon zamanını sunucu saatine çeker
+      //   (sunucu simgesindeki okunmamış noktası için).
       allow update: if girisli() && (
         (resource.data.sahip == request.auth.uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ad'])
-          && gecerliAd(request.resource.data.ad, 2, 40))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ad', 'kanalSon'])
+          && gecerliAd(request.resource.data.ad, 2, 40)
+          && kanalSon(request.resource.data).diff(kanalSon(resource.data)).addedKeys().size() == 0
+          && kanalSon(request.resource.data).diff(kanalSon(resource.data)).changedKeys().size() == 0)
+        || (request.auth.uid in resource.data.uyeler
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kanalSon', 'sonKanal'])
+          && request.resource.data.sonKanal is string
+          && kanalSon(request.resource.data).diff(kanalSon(resource.data)).affectedKeys()
+               .hasOnly([request.resource.data.sonKanal])
+          && kanalSon(request.resource.data)[request.resource.data.sonKanal] == request.time
+          && exists(/databases/$(database)/documents/sunucular/$(sid)/kanallar/$(request.resource.data.sonKanal)))
         || (!(request.auth.uid in resource.data.uyeler)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uyeler', 'sonKod'])
           && request.resource.data.sonKod == resource.data.davetKodu
@@ -163,16 +204,11 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['ad', 'sira', 'olusturma'])
           && gecerliAd(request.resource.data.ad, 1, 32)
           && request.resource.data.sira is int;
-        // Sahip adı/sırayı değiştirir; her üye mesaj atınca sonMesaj'ı günceller.
-        allow update: if girisli() && (
-          (sahipMi(sid)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ad', 'sira'])
-            && gecerliAd(request.resource.data.ad, 1, 32)
-            && request.resource.data.sira is int)
-          || (uyeMi(sid)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sonMesaj'])
-            && request.resource.data.sonMesaj == request.time)
-        );
+        // Sahip adı/sırayı değiştirir.
+        allow update: if sahipMi(sid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ad', 'sira'])
+          && gecerliAd(request.resource.data.ad, 1, 32)
+          && request.resource.data.sira is int;
         allow delete: if sahipMi(sid);
 
         match /mesajlar/{mid} {
@@ -183,6 +219,12 @@ service cloud.firestore {
             && (resource.data.yazar == request.auth.uid || sahipMi(sid));
           allow update: if false;
         }
+
+        match /yazanlar/{yazan} {
+          allow read: if uyeMi(sid);
+          allow create, update: if uyeMi(sid) && gecerliYaziyor(yazan);
+          allow delete: if girisli() && yazan == request.auth.uid;
+        }
       }
     }
 
@@ -192,14 +234,16 @@ service cloud.firestore {
         && gecerliCift(id, request.resource.data.uyeler)
         && request.resource.data.keys().hasOnly(['uyeler', 'gonderen', 'durum', 'olusturma'])
         && request.resource.data.gonderen == request.auth.uid
-        && request.resource.data.durum == 'bekliyor';
+        && request.resource.data.durum == 'bekliyor'
+        && engelYok(request.resource.data.uyeler[0], request.resource.data.uyeler[1]);
       // Yalnızca isteği alan kişi kabul edebilir.
       allow update: if girisli()
         && request.auth.uid in resource.data.uyeler
         && request.auth.uid != resource.data.gonderen
         && resource.data.durum == 'bekliyor'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['durum'])
-        && request.resource.data.durum == 'kabul';
+        && request.resource.data.durum == 'kabul'
+        && engelYok(resource.data.uyeler[0], resource.data.uyeler[1]);
       // Reddetme, isteği geri çekme ve arkadaşlıktan çıkarma.
       allow delete: if girisli() && request.auth.uid in resource.data.uyeler;
     }
@@ -238,6 +282,16 @@ service cloud.firestore {
           && gecerliMesaj();
         allow delete: if girisli() && resource.data.yazar == request.auth.uid;
         allow update: if false;
+      }
+
+      match /yazanlar/{yazan} {
+        allow read: if girisli()
+          && request.auth.uid in get(/databases/$(database)/documents/dmler/$(id)).data.uyeler;
+        allow create, update: if girisli()
+          && request.auth.uid in get(/databases/$(database)/documents/dmler/$(id)).data.uyeler
+          && arkadasMi(id)
+          && gecerliYaziyor(yazan);
+        allow delete: if girisli() && yazan == request.auth.uid;
       }
     }
   }

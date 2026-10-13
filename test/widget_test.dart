@@ -21,6 +21,24 @@ void main() {
     expect(s.kisaltma, 'GB');
   });
 
+  test('okunmamış kanallar okuma işaretine göre bulunur', () {
+    final t = DateTime(2026, 10, 13, 20);
+    final s = Sunucu(
+      id: 's',
+      ad: 'x',
+      sahip: 'u',
+      davetKodu: 'ABCDEFGH',
+      uyeler: const ['u'],
+      kanalSon: {'okundu': t, 'yeni': t, 'hic': t, 'ayni': t},
+    );
+    final okunan = {
+      's_okundu': t.add(const Duration(seconds: 1)),
+      's_yeni': t.subtract(const Duration(seconds: 1)),
+      's_ayni': t,
+    };
+    expect(s.okunmamisKanallar(okunan, (k) => 's_$k'), {'yeni', 'hic'});
+  });
+
   test('paneller derlenir', () {
     expect(SunucuRayi, isNotNull);
   });

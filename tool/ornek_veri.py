@@ -6,6 +6,8 @@ Test hesapları (yalnızca yerel emülatör, şifre hepsinde aynı):
   oyuncu2@lonca.test  -> Zeynep (@zeynep)  arkadaş, okunmamış DM atmış
   oyuncu3@lonca.test  -> Mert   (@mert)    bekleyen arkadaşlık isteği
   oyuncu4@lonca.test  -> Ece    (@ece)     sunucu üyesi, arkadaş değil
+  oyuncu5@lonca.test  -> Troll  (@troll)   Hasan'ın engellediği sunucu üyesi
+"Kod Atölyesi" sunucusunda okunmamış mesaj var (raydaki beyaz nokta).
 Şifre: lonca123
 """
 import json
@@ -72,12 +74,23 @@ def main():
     zeynep = kullanici(2, "Zeynep", "zeynep", True)
     mert = kullanici(3, "Mert", "mert", False)
     ece = kullanici(4, "Ece", "ece", False)
+    troll = kullanici(5, "Troll", "troll", True)
 
     belge("sunucular/gece", {"ad": "Gece Baskını", "sahip": hasan, "davetKodu": "GECE2026",
-                             "uyeler": [hasan, zeynep, ece]})
+                             "uyeler": [hasan, zeynep, ece, troll],
+                             "kanalSon": {"genel": zaman(29), "valorant": zaman(2)}})
     belge("davetler/GECE2026", {"sunucuId": "gece"})
-    belge("sunucular/gece/kanallar/genel", {"ad": "genel", "sira": 0, "sonMesaj": zaman(30)})
-    belge("sunucular/gece/kanallar/valorant", {"ad": "valorant", "sira": 1, "sonMesaj": zaman(2)})
+    belge("sunucular/gece/kanallar/genel", {"ad": "genel", "sira": 0})
+    belge("sunucular/gece/kanallar/valorant", {"ad": "valorant", "sira": 1})
+    belge(f"kullanicilar/{hasan}/engellenen/{troll}", {"zaman": zaman(120)})
+
+    belge("sunucular/kod", {"ad": "Kod Atölyesi", "sahip": zeynep, "davetKodu": "KODATLY2",
+                            "uyeler": [zeynep, hasan], "kanalSon": {"genel": zaman(5)}})
+    belge("davetler/KODATLY2", {"sunucuId": "kod"})
+    belge("sunucular/kod/kanallar/genel", {"ad": "genel", "sira": 0})
+    belge("sunucular/kod/kanallar/genel/mesajlar/m0",
+          {"yazar": zeynep, "yazarAd": "Zeynep", "metin": "Flutter 4 çıktı mı? 👀",
+           "zaman": zaman(5)})
     belge(f"kullanicilar/{hasan}/okunan/gece_genel", {"zaman": zaman(1)})
     belge(f"kullanicilar/{hasan}/okunan/gece_valorant", {"zaman": zaman(60)})
     for i, (yazar, ad, metin, dk) in enumerate([
@@ -85,6 +98,7 @@ def main():
         (zeynep, "Zeynep", "21:00 gibi girerim", 44),
         (hasan, "Hasan", "Ben varım, Ece'ye de haber verelim", 35),
         (ece, "Ece", "Ben 22:00'den sonra ancak", 30),
+        (troll, "Troll", "hepiniz çok kötüsünüz", 29),
     ]):
         belge(f"sunucular/gece/kanallar/genel/mesajlar/m{i}",
               {"yazar": yazar, "yazarAd": ad, "metin": metin, "zaman": zaman(dk)})

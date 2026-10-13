@@ -21,6 +21,9 @@ class SunucuRayi extends StatelessWidget {
   /// Okunmamış DM + bekleyen arkadaşlık isteği sayısı.
   final int anaRozet;
 
+  /// Okunmamış mesajı olan sunucuların kimlikleri (soldaki beyaz nokta).
+  final Set<String> okunmamis;
+
   const SunucuRayi({
     super.key,
     required this.sunucular,
@@ -29,6 +32,7 @@ class SunucuRayi extends StatelessWidget {
     required this.onAna,
     required this.onEkle,
     this.anaRozet = 0,
+    this.okunmamis = const {},
   });
 
   @override
@@ -65,6 +69,7 @@ class SunucuRayi extends StatelessWidget {
             _RaySimgesi(
               ipucu: s.ad,
               secili: s.id == seciliId,
+              okunmamis: okunmamis.contains(s.id),
               onTap: () => onSec(s.id),
               renk: avatarRengi(s.id),
               child: Text(
@@ -100,6 +105,7 @@ class _RaySimgesi extends StatefulWidget {
   final VoidCallback onTap;
   final Color renk;
   final Widget child;
+  final bool okunmamis;
 
   const _RaySimgesi({
     required this.ipucu,
@@ -107,6 +113,7 @@ class _RaySimgesi extends StatefulWidget {
     required this.onTap,
     required this.renk,
     required this.child,
+    this.okunmamis = false,
   });
 
   @override
@@ -123,11 +130,13 @@ class _RaySimgesiState extends State<_RaySimgesi> {
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
-          // Seçili sunucuyu gösteren sol çubuk.
+          // Sol çubuk: seçili = uzun, üzerinde = orta, okunmamış = nokta.
           AnimatedContainer(
             duration: const Duration(milliseconds: 150),
             width: 4,
-            height: widget.secili ? 36 : (_uzerinde ? 18 : 0),
+            height: widget.secili
+                ? 36
+                : (_uzerinde ? 18 : (widget.okunmamis ? 8 : 0)),
             decoration: const BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.horizontal(right: Radius.circular(4)),

@@ -35,6 +35,7 @@ class _AnaEkranState extends State<AnaEkran> {
   List<Arkadaslik> _arkadasliklar = const [];
   List<Dm> _dmler = const [];
   Map<String, DateTime> _okunan = const {};
+  Set<String> _engellenen = const {};
 
   // Seçili sunucunun kanalları
   String? _kanalSunucusu;
@@ -73,6 +74,7 @@ class _AnaEkranState extends State<AnaEkran> {
     dinle(_servis.arkadasliklar(), (a) => _arkadasliklar = a);
     dinle(_servis.dmler(), (d) => _dmler = d);
     dinle(_servis.okunanlar(), (o) => _okunan = o);
+    dinle(_servis.engellenenler(), (e) => _engellenen = e);
     _depo.addListener(_yenile);
 
     // Her dakika: çevrimiçi göstergelerini tazele; iki dakikada bir nabız.
@@ -164,8 +166,20 @@ class _AnaEkranState extends State<AnaEkran> {
     for (final a in _arkadasliklar) {
       if (a.diger == p.uid) iliski = a;
     }
-    kisiKartiGoster(context, profil: p, iliski: iliski, onMesaj: _mesajAt);
+    kisiKartiGoster(
+      context,
+      profil: p,
+      iliski: iliski,
+      engelli: _engellenen.contains(p.uid),
+      onMesaj: _mesajAt,
+    );
   }
+
+  /// Bir sunucunun okunmamış kanalları (okuma işaretlerine göre).
+  Set<String> _okunmamisKanallar(Sunucu s) => s.okunmamisKanallar(
+    _okunan,
+    (kid) => VeriServisi.kanalAnahtari(s.id, kid),
+  );
 
   // ---------- Çizim ----------
 
@@ -209,12 +223,23 @@ class _AnaEkranState extends State<AnaEkran> {
       ...?aktif?.uyeler,
       for (final a in _arkadasliklar) a.diger,
       for (final d in _dmler) d.diger,
+      ..._engellenen,
     ]);
 
     final gelenIstek = _arkadasliklar.where((a) => a.gelenIstek(ben)).length;
     final okunmamisDm = _dmler
-        .where((d) => d.okunmamis(ben) && !(aktif == null && d.id == _seciliDm))
+        .where(
+          (d) =>
+              d.okunmamis(ben) &&
+              !_engellenen.contains(d.diger) &&
+              !(aktif == null && d.id == _seciliDm),
+        )
         .length;
+    // Seçili sunucunun noktası gösterilmez; okunmamışlar kanal listesinde.
+    final okunmamisSunucular = {
+      for (final s in sunucular)
+        if (s.id != aktif?.id && _okunmamisKanallar(s).isNotEmpty) s.id,
+    };
 
     final rayi = SunucuRayi(
       sunucular: sunucular,
@@ -223,6 +248,7 @@ class _AnaEkranState extends State<AnaEkran> {
       onAna: _anaSayfayaGec,
       onEkle: _sunucuEkle,
       anaRozet: gelenIstek + okunmamisDm,
+      okunmamis: okunmamisSunucular,
     );
 
     return LayoutBuilder(
@@ -252,6 +278,7 @@ class _AnaEkranState extends State<AnaEkran> {
           if (dmId == null) {
             orta = ArkadaslarEkrani(
               arkadasliklar: _arkadasliklar,
+              engellenenler: _engellenen,
               profiller: _depo,
               onMesaj: _mesajAt,
               onSunucuEkle: _sunucuEkle,
@@ -274,7 +301,9 @@ class _AnaEkranState extends State<AnaEkran> {
               kaynak: kaynak,
               profil: profil,
               profiller: _depo,
+              engellenenler: _engellenen,
               onMenu: menu,
+              onBaslik: p == null ? null : () => _kisiGoster(p),
             );
           }
         } else {
@@ -287,13 +316,7 @@ class _AnaEkranState extends State<AnaEkran> {
           }
           kanal ??= kanallar.isEmpty ? null : kanallar.first;
 
-          final okunmamis = <String>{};
-          for (final k in kanallar) {
-            final son = k.sonMesaj;
-            if (son == null || k.id == kanal?.id) continue;
-            final okuma = _okunan[VeriServisi.kanalAnahtari(sunucu.id, k.id)];
-            if (okuma == null || son.isAfter(okuma)) okunmamis.add(k.id);
-          }
+          final okunmamis = _okunmamisKanallar(sunucu)..remove(kanal?.id);
 
           solPanel = KanalPaneli(
             sunucu: sunucu,
@@ -310,6 +333,7 @@ class _AnaEkranState extends State<AnaEkran> {
             bosMetin: _kanallar == null ? '' : 'Bu sunucuda henüz kanal yok.',
             profil: profil,
             profiller: _depo,
+            engellenenler: _engellenen,
             onMenu: menu,
             onUyeler: uyeSabit
                 ? null

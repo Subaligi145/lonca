@@ -210,10 +210,11 @@ class _Satir extends StatelessWidget {
 // Arkadaşlar ekranı
 // ---------------------------------------------------------------------------
 
-enum _Sekme { cevrimici, tumu, bekleyen, ekle }
+enum _Sekme { cevrimici, tumu, bekleyen, engellenen, ekle }
 
 class ArkadaslarEkrani extends StatefulWidget {
   final List<Arkadaslik> arkadasliklar;
+  final Set<String> engellenenler;
   final ProfilDeposu profiller;
   final ValueChanged<String> onMesaj;
   final VoidCallback onSunucuEkle;
@@ -223,6 +224,7 @@ class ArkadaslarEkrani extends StatefulWidget {
   const ArkadaslarEkrani({
     super.key,
     required this.arkadasliklar,
+    this.engellenenler = const {},
     required this.profiller,
     required this.onMesaj,
     required this.onSunucuEkle,
@@ -305,6 +307,7 @@ class _ArkadaslarEkraniState extends State<ArkadaslarEkrani> {
                         'Bekleyen',
                         rozet: gelenSayisi,
                       ),
+                      _sekmeDugmesi(_Sekme.engellenen, 'Engellenen'),
                       _sekmeDugmesi(_Sekme.ekle, 'Arkadaş ekle', vurgulu: true),
                     ],
                   ),
@@ -360,6 +363,7 @@ class _ArkadaslarEkraniState extends State<ArkadaslarEkrani> {
 
   Widget _icerik(String ben, List<Arkadaslik> bekleyen) {
     if (_sekme == _Sekme.ekle) return _ekleBolumu();
+    if (_sekme == _Sekme.engellenen) return _engellenenBolumu();
 
     final arkadaslar = widget.arkadasliklar.where((a) => a.kabul).toList();
     final List<Arkadaslik> liste;
@@ -374,6 +378,7 @@ class _ArkadaslarEkraniState extends State<ArkadaslarEkrani> {
         liste = arkadaslar;
         baslik = 'TÜM ARKADAŞLAR — ${liste.length}';
       case _Sekme.bekleyen:
+      case _Sekme.engellenen:
       case _Sekme.ekle:
         liste = bekleyen;
         baslik = 'BEKLEYEN — ${liste.length}';
@@ -527,6 +532,7 @@ class _ArkadaslarEkraniState extends State<ArkadaslarEkrani> {
             'Henüz arkadaşın yok. "Arkadaş ekle" ile kullanıcı adından '
             'istek gönderebilirsin.';
       case _Sekme.bekleyen:
+      case _Sekme.engellenen:
       case _Sekme.ekle:
         metin = 'Bekleyen arkadaşlık isteği yok.';
     }
@@ -563,6 +569,86 @@ class _ArkadaslarEkraniState extends State<ArkadaslarEkrani> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _engellenenBolumu() {
+    final liste = widget.engellenenler.toList()
+      ..sort((a, b) {
+        final x = widget.profiller[a]?.ad ?? '';
+        final y = widget.profiller[b]?.ad ?? '';
+        return x.toLowerCase().compareTo(y.toLowerCase());
+      });
+    if (liste.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'Engellediğin kimse yok. Birini engellemek için profil kartını '
+            'aç ve "Engelle"ye dokun.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Renk.soluk, height: 1.4),
+          ),
+        ),
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            'ENGELLENEN — ${liste.length}',
+            style: const TextStyle(
+              color: Renk.soluk,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.5,
+            ),
+          ),
+        ),
+        for (final uid in liste) ...[
+          const Divider(),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                Avatar(
+                  uid: uid,
+                  ad: widget.profiller[uid]?.ad ?? '…',
+                  boyut: 38,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.profiller[uid]?.ad ?? '…',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      if (widget.profiller[uid]?.etiket case final e?)
+                        Text(
+                          '@$e',
+                          style: const TextStyle(
+                            color: Renk.soluk,
+                            fontSize: 12,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                OutlinedButton(
+                  onPressed: () =>
+                      dene(context, () => VeriServisi.ornek.engeliKaldir(uid)),
+                  child: const Text('Engeli kaldır'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
     );
   }
 

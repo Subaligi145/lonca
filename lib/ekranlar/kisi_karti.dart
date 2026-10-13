@@ -5,12 +5,13 @@ import '../servis/veri_servisi.dart';
 import '../tema.dart';
 import 'ortak.dart';
 
-/// Üye listesinden bir kişiye dokununca açılan kart:
-/// arkadaşlık durumu ve "Mesaj gönder" / "Arkadaş ekle" düğmeleri.
+/// Üye listesinden (ya da DM başlığından) bir kişiye dokununca açılan kart:
+/// arkadaşlık durumu, "Mesaj gönder" / "Arkadaş ekle" ve engelleme.
 Future<void> kisiKartiGoster(
   BuildContext context, {
   required Profil profil,
   required Arkadaslik? iliski,
+  required bool engelli,
   required ValueChanged<String> onMesaj,
 }) {
   return showDialog(
@@ -18,6 +19,7 @@ Future<void> kisiKartiGoster(
     builder: (context) => _KisiKarti(
       profil: profil,
       iliski: iliski,
+      engelli: engelli,
       onMesaj: (uid) {
         Navigator.pop(context);
         onMesaj(uid);
@@ -29,13 +31,39 @@ Future<void> kisiKartiGoster(
 class _KisiKarti extends StatelessWidget {
   final Profil profil;
   final Arkadaslik? iliski;
+  final bool engelli;
   final ValueChanged<String> onMesaj;
 
   const _KisiKarti({
     required this.profil,
     required this.iliski,
+    required this.engelli,
     required this.onMesaj,
   });
+
+  Future<void> _engelle(BuildContext context) async {
+    final servis = VeriServisi.ornek;
+    if (!await onayla(
+          context,
+          baslik: '${profil.ad} engellensin mi?',
+          metin:
+              'Arkadaşlığınız ve bekleyen istekler silinir, birbirinize '
+              'istek ve özel mesaj gönderemezsiniz. Sunuculardaki mesajları '
+              'senin için gizlenir. Engellendiği kendisine bildirilmez.',
+          eylem: 'Engelle',
+        ) ||
+        !context.mounted) {
+      return;
+    }
+    if (await dene(
+          context,
+          () => servis.engelle(profil.uid, iliskiId: iliski?.id),
+        ) &&
+        context.mounted) {
+      bildir(context, '${profil.ad} engellendi.');
+      Navigator.pop(context);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -99,7 +127,27 @@ class _KisiKarti extends StatelessWidget {
                       fontSize: 13,
                     ),
                   ),
-                  if (!kendim) ...[
+                  if (!kendim && engelli) ...[
+                    const SizedBox(height: 18),
+                    const Text(
+                      'Bu kullanıcıyı engelledin.',
+                      style: TextStyle(color: Renk.soluk),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        if (await dene(
+                              context,
+                              () => VeriServisi.ornek.engeliKaldir(profil.uid),
+                            ) &&
+                            context.mounted) {
+                          Navigator.pop(context);
+                        }
+                      },
+                      icon: const Icon(Icons.lock_open),
+                      label: const Text('Engeli kaldır'),
+                    ),
+                  ] else if (!kendim) ...[
                     const SizedBox(height: 18),
                     if (i != null && i.kabul)
                       FilledButton.icon(
@@ -141,6 +189,15 @@ class _KisiKarti extends StatelessWidget {
                         icon: const Icon(Icons.person_add_alt),
                         label: const Text('Arkadaş ekle'),
                       ),
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: Renk.tehlike,
+                      ),
+                      onPressed: () => _engelle(context),
+                      icon: const Icon(Icons.block, size: 18),
+                      label: const Text('Engelle'),
+                    ),
                   ],
                 ],
               ),

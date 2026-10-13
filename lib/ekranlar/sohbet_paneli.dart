@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -19,6 +21,14 @@ abstract class SohbetKaynagi {
   bool silebilir(Mesaj m);
   Future<void> okundu();
   Widget baslangic();
+
+  /// Özel sohbette karşıdaki kişi; kanalda null.
+  String? get karsiUid;
+
+  /// "Yazıyor..." göstergesi: uid -> son sinyal zamanı (ben hariç).
+  Stream<Map<String, DateTime>> yazanlar();
+  Future<void> yaziyorum();
+  Future<void> yazmayiBiraktim();
 }
 
 class KanalKaynagi implements SohbetKaynagi {
@@ -50,6 +60,17 @@ class KanalKaynagi implements SohbetKaynagi {
       m.yazar == _servis.uid || sunucu.sahip == _servis.uid;
   @override
   Future<void> okundu() => _servis.kanalOkundu(sunucu.id, kanal.id);
+  @override
+  String? get karsiUid => null;
+  @override
+  Stream<Map<String, DateTime>> yazanlar() =>
+      _servis.yazanlar(_servis.kanalYazanlari(sunucu.id, kanal.id));
+  @override
+  Future<void> yaziyorum() =>
+      _servis.yaziyorum(_servis.kanalYazanlari(sunucu.id, kanal.id));
+  @override
+  Future<void> yazmayiBiraktim() =>
+      _servis.yazmayiBiraktim(_servis.kanalYazanlari(sunucu.id, kanal.id));
   @override
   Widget baslangic() => _SohbetBasi(
     simge: const Icon(Icons.tag, size: 36),
@@ -99,6 +120,16 @@ class DmKaynagi implements SohbetKaynagi {
   @override
   Future<void> okundu() => _servis.dmOkundu(dmId);
   @override
+  String? get karsiUid => digerUid;
+  @override
+  Stream<Map<String, DateTime>> yazanlar() =>
+      _servis.yazanlar(_servis.dmYazanlari(dmId));
+  @override
+  Future<void> yaziyorum() => _servis.yaziyorum(_servis.dmYazanlari(dmId));
+  @override
+  Future<void> yazmayiBiraktim() =>
+      _servis.yazmayiBiraktim(_servis.dmYazanlari(dmId));
+  @override
   Widget baslangic() => _SohbetBasi(
     simge: Avatar(uid: digerUid, ad: digerAd, boyut: 64),
     baslik: digerAd,
@@ -113,9 +144,15 @@ class SohbetPaneli extends StatefulWidget {
   final ProfilDeposu profiller;
   final String bosMetin;
 
+  /// Engellediğim kişiler: mesajları gizlenir, "yazıyor" gösterilmez.
+  final Set<String> engellenenler;
+
   /// Telefonda başlıktaki menü/üye düğmeleri; geniş ekranda null.
   final VoidCallback? onMenu;
   final VoidCallback? onUyeler;
+
+  /// Başlığa dokununca (ör. DM'de kişi kartı).
+  final VoidCallback? onBaslik;
 
   const SohbetPaneli({
     super.key,
@@ -123,8 +160,10 @@ class SohbetPaneli extends StatefulWidget {
     required this.profil,
     required this.profiller,
     this.bosMetin = 'Bu sunucuda henüz kanal yok.',
+    this.engellenenler = const {},
     this.onMenu,
     this.onUyeler,
+    this.onBaslik,
   });
 
   @override
@@ -137,10 +176,36 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
   Stream<List<Mesaj>>? _mesajlar;
   String? _isaretlenen; // okundu olarak işaretlenen en yeni mesaj
 
+  /// Engellenen kişilerden olup kullanıcının yine de açtığı mesajlar.
+  final _acilanlar = <String>{};
+
+  // "Yazıyor..." göstergesi
+  StreamSubscription<Map<String, DateTime>>? _yazanAboneligi;
+  Map<String, DateTime> _yazanlar = const {};
+  Timer? _yazanSaati;
+  DateTime? _sonYaziyor; // en son ne zaman "yazıyorum" sinyali gönderdim
+
+  /// Sinyal en çok bu aralıkla gönderilir; bu sürenin ~2 katı sessiz kalan
+  /// kişi artık yazmıyor sayılır (sekme kapanınca işaret silinemeyebilir).
+  static const _sinyalAraligi = Duration(seconds: 4);
+  static const _yaziyorSuresi = Duration(seconds: 10);
+
   @override
   void initState() {
     super.initState();
-    _mesajlar = widget.kaynak?.mesajlar();
+    final kaynak = widget.kaynak;
+    _mesajlar = kaynak?.mesajlar();
+    if (kaynak != null) {
+      _metin.addListener(_metinDegisti);
+      _yazanAboneligi = kaynak.yazanlar().listen(
+        (y) => setState(() => _yazanlar = y),
+        onError: (_) {},
+      );
+      // Sinyali kesilenler kendiliğinden düşsün.
+      _yazanSaati = Timer.periodic(const Duration(seconds: 2), (_) {
+        if (_yazanlar.isNotEmpty && mounted) setState(() {});
+      });
+    }
     // Masaüstü/geniş ekranda sohbet açılınca doğrudan yazılabilsin;
     // telefonda klavye kendiliğinden açılmasın.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -154,6 +219,9 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
 
   @override
   void dispose() {
+    _yazmayiBirak();
+    _yazanAboneligi?.cancel();
+    _yazanSaati?.cancel();
     _metin.dispose();
     _odak.dispose();
     super.dispose();
@@ -163,6 +231,8 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
     final metin = _metin.text.trim();
     final kaynak = widget.kaynak;
     if (metin.isEmpty || kaynak == null) return;
+    // "Yazıyor" işaretini mesajla aynı batch siler; ayrıca silmeye gerek yok.
+    _sonYaziyor = null;
     _metin.clear();
     _odak.requestFocus();
     final tamam = await dene(
@@ -171,6 +241,27 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
     );
     // Gönderilemezse yazılanı kaybettirme.
     if (!tamam && _metin.text.isEmpty) _metin.text = metin;
+  }
+
+  void _metinDegisti() {
+    final kaynak = widget.kaynak;
+    if (kaynak == null) return;
+    if (_metin.text.trim().isEmpty) {
+      _yazmayiBirak();
+      return;
+    }
+    final simdi = DateTime.now();
+    final son = _sonYaziyor;
+    if (son == null || simdi.difference(son) >= _sinyalAraligi) {
+      _sonYaziyor = simdi;
+      kaynak.yaziyorum().catchError((_) {});
+    }
+  }
+
+  void _yazmayiBirak() {
+    if (_sonYaziyor == null) return;
+    _sonYaziyor = null;
+    widget.kaynak?.yazmayiBiraktim().catchError((_) {});
   }
 
   /// Enter gönderir, Shift+Enter alt satıra geçer.
@@ -270,8 +361,77 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
                   },
                 ),
         ),
-        if (kaynak != null) _yazmaKutusu(kaynak),
+        if (kaynak != null)
+          if (kaynak.karsiUid case final k?
+              when widget.engellenenler.contains(k))
+            _engelliUyarisi(k)
+          else ...[
+            _yazmaKutusu(kaynak),
+            _yaziyorSatiri(),
+          ],
       ],
+    );
+  }
+
+  Widget _yaziyorSatiri() {
+    final simdi = DateTime.now();
+    final adlar = [
+      for (final MapEntry(key: uid, value: zaman) in _yazanlar.entries)
+        if (simdi.difference(zaman) < _yaziyorSuresi &&
+            !widget.engellenenler.contains(uid))
+          widget.profiller[uid]?.ad ?? '…',
+    ];
+    final metin = switch (adlar) {
+      [] => '',
+      [final a] => '$a yazıyor…',
+      [final a, final b] => '$a ve $b yazıyor…',
+      _ => 'Birkaç kişi yazıyor…',
+    };
+    return SizedBox(
+      height: 24,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            metin,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Renk.soluk,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _engelliUyarisi(String uid) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: Renk.yuzey,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.block, color: Renk.soluk, size: 20),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text(
+              'Bu kullanıcıyı engelledin. Mesaj gönderemezsin.',
+              style: TextStyle(color: Renk.soluk),
+            ),
+          ),
+          TextButton(
+            onPressed: () =>
+                dene(context, () => VeriServisi.ornek.engeliKaldir(uid)),
+            child: const Text('Engeli kaldır'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -294,10 +454,26 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
             const SizedBox(width: 8),
           ],
           Expanded(
-            child: Text(
-              kaynak?.baslik ?? '',
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: InkWell(
+                onTap: widget.onBaslik,
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 6,
+                  ),
+                  child: Text(
+                    kaynak?.baslik ?? '',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 16,
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
           if (widget.onUyeler != null)
@@ -335,16 +511,24 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
             onceki.yazar == m.yazar &&
             m.zaman.difference(onceki.zaman).inMinutes < 5;
         final ad = widget.profiller[m.yazar]?.ad ?? m.yazarAd;
+        final gizli =
+            widget.engellenenler.contains(m.yazar) &&
+            !_acilanlar.contains(m.id);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (yeniGun) _GunAyirici(tarih: m.zaman),
-            _MesajSatiri(
-              mesaj: m,
-              ad: ad,
-              devam: devam,
-              onMenu: () => _mesajMenusu(m),
-            ),
+            if (gizli)
+              _EngelliMesaj(
+                onGoster: () => setState(() => _acilanlar.add(m.id)),
+              )
+            else
+              _MesajSatiri(
+                mesaj: m,
+                ad: ad,
+                devam: devam,
+                onMenu: () => _mesajMenusu(m),
+              ),
           ],
         );
       },
@@ -353,7 +537,7 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
 
   Widget _yazmaKutusu(SohbetKaynagi kaynak) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Container(
         decoration: BoxDecoration(
           color: Renk.yuzey,
@@ -568,6 +752,41 @@ class _MesajSatiriState extends State<_MesajSatiri> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Engellenen kişinin mesajı yerine gösterilen tek satır.
+class _EngelliMesaj extends StatelessWidget {
+  final VoidCallback onGoster;
+
+  const _EngelliMesaj({required this.onGoster});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(70, 4, 16, 4),
+      child: Row(
+        children: [
+          const Icon(Icons.block, size: 14, color: Renk.soluk),
+          const SizedBox(width: 6),
+          const Flexible(
+            child: Text(
+              'Engellediğin bir kullanıcının mesajı',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: Renk.soluk, fontSize: 13),
+            ),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              textStyle: const TextStyle(fontSize: 13),
+            ),
+            onPressed: onGoster,
+            child: const Text('Göster'),
+          ),
+        ],
       ),
     );
   }

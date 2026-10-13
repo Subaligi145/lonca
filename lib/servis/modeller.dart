@@ -4,6 +4,16 @@ typedef Belge = DocumentSnapshot<Map<String, dynamic>>;
 
 DateTime? _zaman(Object? v) => (v as Timestamp?)?.toDate();
 
+/// { anahtar: Timestamp } haritasını okur; bekleyen (null) değerleri atlar.
+Map<String, DateTime> _zamanHaritasi(Object? v) {
+  final sonuc = <String, DateTime>{};
+  (v as Map<String, dynamic>? ?? const {}).forEach((k, z) {
+    final t = _zaman(z);
+    if (t != null) sonuc[k] = t;
+  });
+  return sonuc;
+}
+
 /// Son nabızdan bu yana bu süre geçmediyse kullanıcı çevrimiçi sayılır.
 const cevrimiciEsigi = Duration(minutes: 3);
 
@@ -45,12 +55,16 @@ class Sunucu {
   final String davetKodu;
   final List<String> uyeler;
 
+  /// Kanal kimliği -> o kanala yazılan son mesajın zamanı (okunmamış için).
+  final Map<String, DateTime> kanalSon;
+
   const Sunucu({
     required this.id,
     required this.ad,
     required this.sahip,
     required this.davetKodu,
     required this.uyeler,
+    this.kanalSon = const {},
   });
 
   factory Sunucu.belgeden(Belge b) {
@@ -61,8 +75,21 @@ class Sunucu {
       sahip: v['sahip'] as String,
       davetKodu: v['davetKodu'] as String,
       uyeler: List<String>.from(v['uyeler'] as List),
+      kanalSon: _zamanHaritasi(v['kanalSon']),
     );
   }
+
+  /// Okuma işaretlerine göre okunmamış mesajı olan kanallar.
+  /// [anahtar] kanal kimliğinden okuma işareti anahtarını üretir.
+  Set<String> okunmamisKanallar(
+    Map<String, DateTime> okunan,
+    String Function(String kid) anahtar,
+  ) => {
+    for (final MapEntry(key: kid, value: son) in kanalSon.entries)
+      if (okunan[anahtar(kid)] case final okuma
+          when okuma == null || son.isAfter(okuma))
+        kid,
+  };
 
   /// Sunucu simgesinde gösterilen kısaltma: "Gece Baskını" -> "GB".
   String get kisaltma {
@@ -82,24 +109,11 @@ class Kanal {
   final String ad;
   final int sira;
 
-  /// Kanala yazılan son mesajın zamanı (okunmamış göstergesi için).
-  final DateTime? sonMesaj;
-
-  const Kanal({
-    required this.id,
-    required this.ad,
-    required this.sira,
-    this.sonMesaj,
-  });
+  const Kanal({required this.id, required this.ad, required this.sira});
 
   factory Kanal.belgeden(Belge b) {
     final v = b.data()!;
-    return Kanal(
-      id: b.id,
-      ad: v['ad'] as String,
-      sira: v['sira'] as int,
-      sonMesaj: _zaman(v['sonMesaj']),
-    );
+    return Kanal(id: b.id, ad: v['ad'] as String, sira: v['sira'] as int);
   }
 }
 
@@ -181,17 +195,12 @@ class Dm {
   factory Dm.belgeden(Belge b, String ben) {
     final v = b.data()!;
     final uyeler = List<String>.from(v['uyeler'] as List);
-    final okundu = <String, DateTime>{};
-    (v['okundu'] as Map<String, dynamic>? ?? const {}).forEach((k, z) {
-      final t = _zaman(z);
-      if (t != null) okundu[k] = t;
-    });
     return Dm(
       id: b.id,
       diger: uyeler.firstWhere((u) => u != ben, orElse: () => ben),
       sonMesaj: v['sonMesaj'] as String?,
       sonZaman: _zaman(v['sonZaman']),
-      okundu: okundu,
+      okundu: _zamanHaritasi(v['okundu']),
     );
   }
 
