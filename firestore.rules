@@ -1,0 +1,115 @@
+rules_version = '2';
+
+// Lonca veri modeli:
+//   kullanicilar/{uid}                       -> { ad, olusturma }
+//   sunucular/{sid}                          -> { ad, sahip, davetKodu, uyeler[], olusturma }
+//   sunucular/{sid}/kanallar/{kid}           -> { ad, sira, olusturma }
+//   sunucular/{sid}/kanallar/{kid}/mesajlar  -> { yazar, yazarAd, metin, zaman }
+//   davetler/{kod}                           -> { sunucuId }
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function girisli() {
+      return request.auth != null;
+    }
+
+    function sunucu(sid) {
+      return get(/databases/$(database)/documents/sunucular/$(sid)).data;
+    }
+
+    function sunucuSonra(sid) {
+      return getAfter(/databases/$(database)/documents/sunucular/$(sid)).data;
+    }
+
+    function uyeMi(sid) {
+      return girisli() && request.auth.uid in sunucu(sid).uyeler;
+    }
+
+    function sahipMi(sid) {
+      return girisli() && sunucu(sid).sahip == request.auth.uid;
+    }
+
+    function gecerliAd(ad, enAz, enCok) {
+      return ad is string && ad.size() >= enAz && ad.size() <= enCok;
+    }
+
+    match /kullanicilar/{uid} {
+      allow read: if girisli();
+      allow create, update: if girisli() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['ad', 'olusturma'])
+        && gecerliAd(request.resource.data.ad, 2, 32);
+      allow delete: if false;
+    }
+
+    match /davetler/{kod} {
+      // Kodu bilen okuyabilir; liste çekmek (kod taramak) yasak.
+      allow get: if girisli();
+      allow list: if false;
+      // Yalnızca sunucu sahibi, sunucudaki koda eşit bir davet açabilir.
+      allow create: if girisli()
+        && request.resource.data.keys().hasOnly(['sunucuId'])
+        && sunucuSonra(request.resource.data.sunucuId).sahip == request.auth.uid
+        && sunucuSonra(request.resource.data.sunucuId).davetKodu == kod;
+      allow delete: if girisli()
+        && (!exists(/databases/$(database)/documents/sunucular/$(resource.data.sunucuId))
+            || sunucu(resource.data.sunucuId).sahip == request.auth.uid);
+      allow update: if false;
+    }
+
+    match /sunucular/{sid} {
+      allow read: if girisli() && request.auth.uid in resource.data.uyeler;
+
+      allow create: if girisli()
+        && request.resource.data.keys().hasOnly(['ad', 'sahip', 'davetKodu', 'uyeler', 'olusturma'])
+        && request.resource.data.sahip == request.auth.uid
+        && request.resource.data.uyeler == [request.auth.uid]
+        && gecerliAd(request.resource.data.ad, 2, 40)
+        && request.resource.data.davetKodu is string
+        && request.resource.data.davetKodu.size() == 8;
+
+      // Sahip: yalnızca adı değiştirebilir.
+      // Davet koduyla katılma: kendini listenin sonuna ekler, doğru kodu yazar.
+      // Ayrılma: üye kendini listeden çıkarır (sahip ayrılamaz, sunucuyu siler).
+      allow update: if girisli() && (
+        (resource.data.sahip == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ad'])
+          && gecerliAd(request.resource.data.ad, 2, 40))
+        || (!(request.auth.uid in resource.data.uyeler)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uyeler', 'sonKod'])
+          && request.resource.data.sonKod == resource.data.davetKodu
+          && request.resource.data.uyeler == resource.data.uyeler.concat([request.auth.uid]))
+        || (request.auth.uid in resource.data.uyeler
+          && resource.data.sahip != request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uyeler'])
+          && request.resource.data.uyeler == resource.data.uyeler.removeAll([request.auth.uid]))
+      );
+
+      allow delete: if girisli() && resource.data.sahip == request.auth.uid;
+
+      match /kanallar/{kid} {
+        allow read: if uyeMi(sid);
+        allow create, update: if girisli()
+          && sunucuSonra(sid).sahip == request.auth.uid
+          && request.resource.data.keys().hasOnly(['ad', 'sira', 'olusturma'])
+          && gecerliAd(request.resource.data.ad, 1, 32)
+          && request.resource.data.sira is int;
+        allow delete: if sahipMi(sid);
+
+        match /mesajlar/{mid} {
+          allow read: if uyeMi(sid);
+          allow create: if uyeMi(sid)
+            && request.resource.data.keys().hasOnly(['yazar', 'yazarAd', 'metin', 'zaman'])
+            && request.resource.data.yazar == request.auth.uid
+            && request.resource.data.yazarAd
+                 == get(/databases/$(database)/documents/kullanicilar/$(request.auth.uid)).data.ad
+            && gecerliAd(request.resource.data.metin, 1, 2000)
+            && request.resource.data.zaman == request.time;
+          // Mesajı yazan ya da sunucu sahibi silebilir.
+          allow delete: if girisli()
+            && (resource.data.yazar == request.auth.uid || sahipMi(sid));
+          allow update: if false;
+        }
+      }
+    }
+  }
+}
