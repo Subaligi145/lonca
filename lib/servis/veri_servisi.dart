@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 
 import 'modeller.dart';
 
@@ -15,6 +17,13 @@ class VeriServisi {
 
   String get uid => _auth.currentUser!.uid;
 
+  /// Kayıt sırasında profil belgesi yazılana kadar "kullanıcı adı seç"
+  /// ekranının bir anlığına görünmesini engeller.
+  final kayitSuruyor = ValueNotifier(false);
+
+  CollectionReference<Map<String, dynamic>> get _kullanicilar =>
+      _db.collection('kullanicilar');
+
   CollectionReference<Map<String, dynamic>> get _sunucular =>
       _db.collection('sunucular');
 
@@ -24,17 +33,78 @@ class VeriServisi {
   CollectionReference<Map<String, dynamic>> _mesajlar(String sid, String kid) =>
       _kanallar(sid).doc(kid).collection('mesajlar');
 
+  CollectionReference<Map<String, dynamic>> get _arkadasliklar =>
+      _db.collection('arkadasliklar');
+
+  CollectionReference<Map<String, dynamic>> get _dmler =>
+      _db.collection('dmler');
+
   // ---------- Hesap ----------
 
-  Future<void> kayitOl(String eposta, String sifre, String ad) async {
-    final sonuc = await _auth.createUserWithEmailAndPassword(
-      email: eposta,
-      password: sifre,
-    );
-    await _db.collection('kullanicilar').doc(sonuc.user!.uid).set({
-      'ad': ad,
-      'olusturma': FieldValue.serverTimestamp(),
-    });
+  static final _etiketKalibi = RegExp(r'^[a-z0-9_.]{3,20}$');
+
+  /// Kullanıcı adını küçük harfe çevirip denetler; hatalıysa açıklama döner.
+  static String? etiketHatasi(String etiket) {
+    if (etiket.length < 3) return 'En az 3 karakter';
+    if (etiket.length > 20) return 'En fazla 20 karakter';
+    if (!_etiketKalibi.hasMatch(etiket)) {
+      return 'Sadece a-z, 0-9, alt çizgi ve nokta';
+    }
+    return null;
+  }
+
+  static String etiketDuzelt(String girdi) =>
+      girdi.trim().replaceFirst('@', '').toLowerCase();
+
+  Future<bool> _etiketBos(String etiket) async =>
+      !(await _db.collection('kullaniciAdlari').doc(etiket).get()).exists;
+
+  Future<void> kayitOl(
+    String eposta,
+    String sifre,
+    String ad,
+    String etiket,
+  ) async {
+    if (!await _etiketBos(etiket)) {
+      throw const LoncaHatasi('Bu kullanıcı adı alınmış.');
+    }
+    kayitSuruyor.value = true;
+    try {
+      await _auth.createUserWithEmailAndPassword(
+        email: eposta,
+        password: sifre,
+      );
+      await profilTamamla(ad, etiket);
+    } finally {
+      kayitSuruyor.value = false;
+    }
+  }
+
+  /// Profili (ad + benzersiz kullanıcı adı) tek batch'te yazar.
+  /// Yeni kayıtta ve kullanıcı adı olmayan eski hesaplarda kullanılır.
+  Future<void> profilTamamla(String ad, String etiket) async {
+    final profilRef = _kullanicilar.doc(uid);
+    final mevcut = await profilRef.get();
+    final batch = _db.batch()
+      ..set(_db.collection('kullaniciAdlari').doc(etiket), {'uid': uid});
+    if (mevcut.exists) {
+      batch.update(profilRef, {'ad': ad, 'etiket': etiket});
+    } else {
+      batch.set(profilRef, {
+        'ad': ad,
+        'etiket': etiket,
+        'olusturma': FieldValue.serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } on FirebaseException catch (e) {
+      // Biri aynı anda aynı adı aldıysa kurallar reddeder.
+      if (e.code == 'permission-denied') {
+        throw const LoncaHatasi('Bu kullanıcı adı alınmış.');
+      }
+      rethrow;
+    }
   }
 
   Future<void> girisYap(String eposta, String sifre) =>
@@ -45,56 +115,42 @@ class VeriServisi {
 
   Future<void> cikisYap() => _auth.signOut();
 
-  Stream<Profil> profilim() => _db
-      .collection('kullanicilar')
+  /// Profil belgesi henüz yoksa null döner.
+  Stream<Profil?> profilim() => _kullanicilar
       .doc(uid)
       .snapshots()
-      .where((b) => b.exists)
-      .map(Profil.belgeden);
+      .map((b) => b.exists ? Profil.belgeden(b) : null);
+
+  Stream<Profil?> profil(String kimin) => _kullanicilar
+      .doc(kimin)
+      .snapshots()
+      .map((b) => b.exists ? Profil.belgeden(b) : null);
 
   Future<void> adDegistir(String ad) =>
-      _db.collection('kullanicilar').doc(uid).update({'ad': ad});
+      _kullanicilar.doc(uid).update({'ad': ad});
 
-  /// Üye listesindeki profilleri getirir (Firestore "in" sorgusu 30'luk parçalar).
-  Future<Map<String, Profil>> profiller(List<String> uidler) async {
-    final sonuc = <String, Profil>{};
-    for (var i = 0; i < uidler.length; i += 30) {
-      final parca = uidler.sublist(i, min(i + 30, uidler.length));
-      final s = await _db
-          .collection('kullanicilar')
-          .where(FieldPath.documentId, whereIn: parca)
-          .get();
-      for (final b in s.docs) {
-        sonuc[b.id] = Profil.belgeden(b);
-      }
-    }
-    return sonuc;
-  }
+  /// Çevrimiçi göstergesi için "buradayım" sinyali.
+  Future<void> nabiz() => _kullanicilar.doc(uid).update({
+    'sonGorulme': FieldValue.serverTimestamp(),
+  });
 
   // ---------- Sunucular ----------
 
-  Stream<List<Sunucu>> sunucularim() => _sunucular
-      .where('uyeler', arrayContains: uid)
-      .snapshots()
-      .map((s) {
+  Stream<List<Sunucu>> sunucularim() =>
+      _sunucular.where('uyeler', arrayContains: uid).snapshots().map((s) {
         final liste = s.docs.map(Sunucu.belgeden).toList();
         liste.sort((a, b) => a.ad.toLowerCase().compareTo(b.ad.toLowerCase()));
         return liste;
       });
 
-  Stream<Sunucu?> sunucu(String sid) => _sunucular
-      .doc(sid)
-      .snapshots()
-      .map((b) => b.exists ? Sunucu.belgeden(b) : null)
-      // Sunucudan çıkınca okuma izni kalkar; hatayı "yok" say.
-      .handleError((_) {});
-
   static const _kodHarfleri = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
   String _yeniKod() {
     final r = Random.secure();
-    return List.generate(8, (_) => _kodHarfleri[r.nextInt(_kodHarfleri.length)])
-        .join();
+    return List.generate(
+      8,
+      (_) => _kodHarfleri[r.nextInt(_kodHarfleri.length)],
+    ).join();
   }
 
   /// Sunucuyu, davet kodunu ve ilk "genel" kanalını tek seferde açar.
@@ -122,7 +178,9 @@ class VeriServisi {
   /// Davet koduyla katılır, katılınan sunucunun kimliğini döner.
   Future<String> davetleKatil(String kodGirdisi) async {
     final kod = kodGirdisi.trim().toUpperCase();
-    if (kod.length != 8) throw const LoncaHatasi('Davet kodu 8 karakter olmalı.');
+    if (kod.length != 8) {
+      throw const LoncaHatasi('Davet kodu 8 karakter olmalı.');
+    }
     final davet = await _db.collection('davetler').doc(kod).get();
     if (!davet.exists) throw const LoncaHatasi('Bu davet kodu geçersiz.');
     final sid = davet.data()!['sunucuId'] as String;
@@ -144,8 +202,8 @@ class VeriServisi {
       _sunucular.doc(sid).update({'ad': ad});
 
   Future<void> sunucudanAyril(String sid) => _sunucular.doc(sid).update({
-        'uyeler': FieldValue.arrayRemove([uid]),
-      });
+    'uyeler': FieldValue.arrayRemove([uid]),
+  });
 
   /// Sahibin sunucuyu silmesi: kanallar, davet ve sunucu belgesi gider.
   Future<void> sunucuSil(Sunucu s) async {
@@ -163,16 +221,13 @@ class VeriServisi {
   // ---------- Kanallar ----------
 
   Stream<List<Kanal>> kanallar(String sid) =>
-      _kanallar(sid).orderBy('sira').snapshots().map(
-            (s) => s.docs.map(Kanal.belgeden).toList(),
-          );
+      _kanallar(sid)
+          .orderBy('sira')
+          .snapshots()
+          .map((s) => s.docs.map(Kanal.belgeden).toList());
 
-  Future<void> kanalOlustur(String sid, String ad, int sira) =>
-      _kanallar(sid).add({
-        'ad': ad,
-        'sira': sira,
-        'olusturma': FieldValue.serverTimestamp(),
-      });
+  Future<void> kanalOlustur(String sid, String ad, int sira) => _kanallar(sid)
+      .add({'ad': ad, 'sira': sira, 'olusturma': FieldValue.serverTimestamp()});
 
   Future<void> kanalSil(String sid, String kid) =>
       _kanallar(sid).doc(kid).delete();
@@ -186,30 +241,169 @@ class VeriServisi {
       .replaceAll(RegExp(r'\s+'), '-')
       .replaceAll(RegExp(r'[^a-z0-9çğıöşü\-_]'), '');
 
-  // ---------- Mesajlar ----------
+  /// Kanal okuma işaretlerim: "sunucuId_kanalId" -> son okuma zamanı.
+  Stream<Map<String, DateTime>> okunanlar() =>
+      _kullanicilar.doc(uid).collection('okunan').snapshots().map((s) {
+        final sonuc = <String, DateTime>{};
+        for (final b in s.docs) {
+          final z = b.data()['zaman'] as Timestamp?;
+          // Bekleyen yazımda zaman boş: "şimdi okundu" say.
+          sonuc[b.id] = z?.toDate() ?? DateTime.now();
+        }
+        return sonuc;
+      });
+
+  static String kanalAnahtari(String sid, String kid) => '${sid}_$kid';
+
+  Future<void> kanalOkundu(String sid, String kid) => _kullanicilar
+      .doc(uid)
+      .collection('okunan')
+      .doc(kanalAnahtari(sid, kid))
+      .set({'zaman': FieldValue.serverTimestamp()});
+
+  // ---------- Kanal mesajları ----------
+
+  Stream<List<Mesaj>> _mesajAkisi(Query<Map<String, dynamic>> q, int adet) => q
+      .orderBy('zaman', descending: true)
+      .limit(adet)
+      .snapshots()
+      .map((s) => s.docs.map(Mesaj.belgeden).toList());
+
+  Map<String, dynamic> _mesajVerisi(String metin, String yazarAd) => {
+    'yazar': uid,
+    'yazarAd': yazarAd,
+    'metin': metin,
+    'zaman': FieldValue.serverTimestamp(),
+  };
 
   Stream<List<Mesaj>> mesajlar(String sid, String kid, {int adet = 100}) =>
-      _mesajlar(sid, kid)
-          .orderBy('zaman', descending: true)
-          .limit(adet)
-          .snapshots()
-          .map((s) => s.docs.map(Mesaj.belgeden).toList());
+      _mesajAkisi(_mesajlar(sid, kid), adet);
 
+  /// Mesajı yazar ve kanalın "son mesaj" zamanını günceller.
   Future<void> mesajGonder(
     String sid,
     String kid,
     String metin,
     String yazarAd,
   ) =>
-      _mesajlar(sid, kid).add({
-        'yazar': uid,
-        'yazarAd': yazarAd,
-        'metin': metin,
-        'zaman': FieldValue.serverTimestamp(),
-      });
+      (_db.batch()
+            ..set(_mesajlar(sid, kid).doc(), _mesajVerisi(metin, yazarAd))
+            ..update(_kanallar(sid).doc(kid), {
+              'sonMesaj': FieldValue.serverTimestamp(),
+            }))
+          .commit();
 
   Future<void> mesajSil(String sid, String kid, String mid) =>
       _mesajlar(sid, kid).doc(mid).delete();
+
+  // ---------- Arkadaşlar ----------
+
+  Stream<List<Arkadaslik>> arkadasliklar() => _arkadasliklar
+      .where('uyeler', arrayContains: uid)
+      .snapshots()
+      .map((s) => s.docs.map((b) => Arkadaslik.belgeden(b, uid)).toList());
+
+  /// Kullanıcı adıyla arkadaşlık isteği gönderir.
+  Future<void> arkadasEkle(String etiketGirdisi) async {
+    final etiket = etiketDuzelt(etiketGirdisi);
+    final b = await _db.collection('kullaniciAdlari').doc(etiket).get();
+    if (!b.exists) {
+      throw LoncaHatasi('@$etiket adında bir kullanıcı bulunamadı.');
+    }
+    await istekGonder(b.data()!['uid'] as String);
+  }
+
+  Future<void> istekGonder(String hedef) async {
+    if (hedef == uid) throw const LoncaHatasi('Kendine istek gönderemezsin.');
+    final uyeler = [uid, hedef]..sort();
+    try {
+      await _arkadasliklar.doc(ciftKimligi(uid, hedef)).set({
+        'uyeler': uyeler,
+        'gonderen': uid,
+        'durum': 'bekliyor',
+        'olusturma': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (e) {
+      // Belge zaten varsa "set" güncelleme sayılır ve kurallar reddeder.
+      if (e.code == 'permission-denied') {
+        throw const LoncaHatasi(
+          'Zaten arkadaşsınız ya da bekleyen bir istek var.',
+        );
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> istegiKabulEt(String id) =>
+      _arkadasliklar.doc(id).update({'durum': 'kabul'});
+
+  /// Reddetme, geri çekme ve arkadaşlıktan çıkarma.
+  Future<void> arkadaslikSil(String id) => _arkadasliklar.doc(id).delete();
+
+  // ---------- Özel mesajlar ----------
+
+  Stream<List<Dm>> dmler() =>
+      _dmler.where('uyeler', arrayContains: uid).snapshots().map((s) {
+        final liste = s.docs.map((b) => Dm.belgeden(b, uid)).toList();
+        final eski = DateTime(2000);
+        liste.sort(
+          (a, b) => (b.sonZaman ?? eski).compareTo(a.sonZaman ?? eski),
+        );
+        return liste;
+      });
+
+  /// Arkadaşla özel sohbeti açar (yoksa oluşturur), kimliğini döner.
+  Future<String> dmAc(String diger) async {
+    final id = ciftKimligi(uid, diger);
+    final ref = _dmler.doc(id);
+    try {
+      if ((await ref.get()).exists) return id;
+    } on FirebaseException catch (e) {
+      // Belge yoksa okuma kuralı "resource" bulamaz ve reddeder.
+      if (e.code != 'permission-denied') rethrow;
+    }
+    try {
+      await ref.set({
+        'uyeler': [uid, diger]..sort(),
+        'sonMesaj': '',
+        'sonZaman': null,
+        'okundu': <String, dynamic>{},
+      });
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied') {
+        throw const LoncaHatasi('Özel mesaj için önce arkadaş olmalısınız.');
+      }
+      rethrow;
+    }
+    return id;
+  }
+
+  CollectionReference<Map<String, dynamic>> _dmMesajlari(String id) =>
+      _dmler.doc(id).collection('mesajlar');
+
+  Stream<List<Mesaj>> dmMesajlari(String id, {int adet = 100}) =>
+      _mesajAkisi(_dmMesajlari(id), adet);
+
+  Future<void> dmGonder(String id, String metin, String yazarAd) {
+    final onizleme = metin.length > 120
+        ? '${metin.substring(0, 117)}...'
+        : metin;
+    return (_db.batch()
+          ..set(_dmMesajlari(id).doc(), _mesajVerisi(metin, yazarAd))
+          ..update(_dmler.doc(id), {
+            'sonMesaj': onizleme,
+            'sonZaman': FieldValue.serverTimestamp(),
+            FieldPath(['okundu', uid]): FieldValue.serverTimestamp(),
+          }))
+        .commit();
+  }
+
+  Future<void> dmOkundu(String id) => _dmler.doc(id).update({
+    FieldPath(['okundu', uid]): FieldValue.serverTimestamp(),
+  });
+
+  Future<void> dmMesajSil(String id, String mid) =>
+      _dmMesajlari(id).doc(mid).delete();
 }
 
 /// Kullanıcıya olduğu gibi gösterilebilecek hata.
@@ -248,4 +442,32 @@ String hataMetni(Object e) {
     return e.message ?? 'Bir hata oluştu.';
   }
   return 'Beklenmeyen bir hata oluştu.';
+}
+
+/// Birden çok kişinin profilini canlı izler (çevrimiçi durumu, ad değişikliği).
+/// Ekranlar `izle` ile ihtiyaç duydukları uid'leri bildirir.
+class ProfilDeposu extends ChangeNotifier {
+  final _abonelikler = <String, StreamSubscription<Profil?>>{};
+  final _profiller = <String, Profil>{};
+
+  Profil? operator [](String uid) => _profiller[uid];
+
+  void izle(Iterable<String> uidler) {
+    for (final u in uidler) {
+      if (_abonelikler.containsKey(u)) continue;
+      _abonelikler[u] = VeriServisi.ornek.profil(u).listen((p) {
+        if (p == null) return;
+        _profiller[u] = p;
+        notifyListeners();
+      }, onError: (_) {});
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final a in _abonelikler.values) {
+      a.cancel();
+    }
+    super.dispose();
+  }
 }

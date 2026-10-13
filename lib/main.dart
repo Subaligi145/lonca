@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -23,6 +24,11 @@ Future<void> main() async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   if (_emulator) {
     await FirebaseAuth.instance.useAuthEmulator(_emulatorAdresi, 9099);
+    // Web'de kayıtlı oturum, emülatöre yönlenmeden önce gerçek Google
+    // sunucusunda doğrulanmaya çalışılıyor; başarısız olunca emülatör
+    // bağlantısı da kurulamıyor. Test modunda oturumu hiç saklamayarak bu
+    // yarışı önlüyoruz (gerçek projede oturum normal şekilde kalır).
+    if (kIsWeb) await FirebaseAuth.instance.setPersistence(Persistence.NONE);
     FirebaseFirestore.instance.useFirestoreEmulator(_emulatorAdresi, 8188);
   }
   runApp(const LoncaUygulamasi());

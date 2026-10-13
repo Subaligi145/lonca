@@ -6,11 +6,112 @@ import '../servis/veri_servisi.dart';
 import '../tema.dart';
 import 'ortak.dart';
 
-class SohbetPaneli extends StatefulWidget {
+/// Sohbet panelinin kanal mı DM mi olduğunu bilmeden çalışması için.
+abstract class SohbetKaynagi {
+  /// Kaynak değişince panelin baştan kurulması için anahtar.
+  String get anahtar;
+  String get baslik;
+  Widget get baslikSimgesi;
+  String get ipucu;
+  Stream<List<Mesaj>> mesajlar();
+  Future<void> gonder(String metin, String yazarAd);
+  Future<void> sil(String mesajId);
+  bool silebilir(Mesaj m);
+  Future<void> okundu();
+  Widget baslangic();
+}
+
+class KanalKaynagi implements SohbetKaynagi {
   final Sunucu sunucu;
-  final Kanal? kanal;
+  final Kanal kanal;
+
+  KanalKaynagi(this.sunucu, this.kanal);
+
+  final _servis = VeriServisi.ornek;
+
+  @override
+  String get anahtar => 'kanal/${sunucu.id}/${kanal.id}';
+  @override
+  String get baslik => kanal.ad;
+  @override
+  Widget get baslikSimgesi => const Icon(Icons.tag, color: Renk.soluk);
+  @override
+  String get ipucu => '#${kanal.ad} kanalına mesaj gönder';
+  @override
+  Stream<List<Mesaj>> mesajlar() => _servis.mesajlar(sunucu.id, kanal.id);
+  @override
+  Future<void> gonder(String metin, String yazarAd) =>
+      _servis.mesajGonder(sunucu.id, kanal.id, metin, yazarAd);
+  @override
+  Future<void> sil(String mesajId) =>
+      _servis.mesajSil(sunucu.id, kanal.id, mesajId);
+  @override
+  bool silebilir(Mesaj m) =>
+      m.yazar == _servis.uid || sunucu.sahip == _servis.uid;
+  @override
+  Future<void> okundu() => _servis.kanalOkundu(sunucu.id, kanal.id);
+  @override
+  Widget baslangic() => _SohbetBasi(
+    simge: const Icon(Icons.tag, size: 36),
+    baslik: '#${kanal.ad} kanalına hoş geldin!',
+    alt: '#${kanal.ad} kanalının başlangıcı burası.',
+  );
+}
+
+class DmKaynagi implements SohbetKaynagi {
+  final String dmId;
+  final String digerUid;
+  final String digerAd;
+  final bool? cevrimici;
+
+  DmKaynagi({
+    required this.dmId,
+    required this.digerUid,
+    required this.digerAd,
+    this.cevrimici,
+  });
+
+  final _servis = VeriServisi.ornek;
+
+  @override
+  String get anahtar => 'dm/$dmId';
+  @override
+  String get baslik => digerAd;
+  @override
+  Widget get baslikSimgesi => Avatar(
+    uid: digerUid,
+    ad: digerAd,
+    boyut: 26,
+    cevrimici: cevrimici,
+    kenar: Renk.sohbet,
+  );
+  @override
+  String get ipucu => '$digerAd kişisine mesaj gönder';
+  @override
+  Stream<List<Mesaj>> mesajlar() => _servis.dmMesajlari(dmId);
+  @override
+  Future<void> gonder(String metin, String yazarAd) =>
+      _servis.dmGonder(dmId, metin, yazarAd);
+  @override
+  Future<void> sil(String mesajId) => _servis.dmMesajSil(dmId, mesajId);
+  @override
+  bool silebilir(Mesaj m) => m.yazar == _servis.uid;
+  @override
+  Future<void> okundu() => _servis.dmOkundu(dmId);
+  @override
+  Widget baslangic() => _SohbetBasi(
+    simge: Avatar(uid: digerUid, ad: digerAd, boyut: 64),
+    baslik: digerAd,
+    alt: '$digerAd ile özel mesajlaşmanın başlangıcı burası.',
+  );
+}
+
+class SohbetPaneli extends StatefulWidget {
+  /// null ise (ör. sunucuda hiç kanal yoksa) boş durum gösterilir.
+  final SohbetKaynagi? kaynak;
   final Profil profil;
-  final Map<String, Profil> profiller;
+  final ProfilDeposu profiller;
+  final String bosMetin;
 
   /// Telefonda başlıktaki menü/üye düğmeleri; geniş ekranda null.
   final VoidCallback? onMenu;
@@ -18,10 +119,10 @@ class SohbetPaneli extends StatefulWidget {
 
   const SohbetPaneli({
     super.key,
-    required this.sunucu,
-    required this.kanal,
+    required this.kaynak,
     required this.profil,
     required this.profiller,
+    this.bosMetin = 'Bu sunucuda henüz kanal yok.',
     this.onMenu,
     this.onUyeler,
   });
@@ -34,14 +135,21 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
   final _metin = TextEditingController();
   final _odak = FocusNode();
   Stream<List<Mesaj>>? _mesajlar;
+  String? _isaretlenen; // okundu olarak işaretlenen en yeni mesaj
 
   @override
   void initState() {
     super.initState();
-    final kanal = widget.kanal;
-    if (kanal != null) {
-      _mesajlar = VeriServisi.ornek.mesajlar(widget.sunucu.id, kanal.id);
-    }
+    _mesajlar = widget.kaynak?.mesajlar();
+    // Masaüstü/geniş ekranda sohbet açılınca doğrudan yazılabilsin;
+    // telefonda klavye kendiliğinden açılmasın.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          widget.kaynak != null &&
+          MediaQuery.sizeOf(context).width >= 900) {
+        _odak.requestFocus();
+      }
+    });
   }
 
   @override
@@ -53,18 +161,13 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
 
   Future<void> _gonder() async {
     final metin = _metin.text.trim();
-    final kanal = widget.kanal;
-    if (metin.isEmpty || kanal == null) return;
+    final kaynak = widget.kaynak;
+    if (metin.isEmpty || kaynak == null) return;
     _metin.clear();
     _odak.requestFocus();
     final tamam = await dene(
       context,
-      () => VeriServisi.ornek.mesajGonder(
-        widget.sunucu.id,
-        kanal.id,
-        metin,
-        widget.profil.ad,
-      ),
+      () => kaynak.gonder(metin, widget.profil.ad),
     );
     // Gönderilemezse yazılanı kaybettirme.
     if (!tamam && _metin.text.isEmpty) _metin.text = metin;
@@ -81,9 +184,18 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
     return KeyEventResult.ignored;
   }
 
+  /// Ekrandaki en yeni mesaj değiştikçe okuma işaretini ilerletir.
+  void _okunduIsaretle(List<Mesaj> mesajlar) {
+    final kaynak = widget.kaynak;
+    if (kaynak == null || mesajlar.isEmpty) return;
+    final enYeni = mesajlar.first.id;
+    if (enYeni == _isaretlenen) return;
+    _isaretlenen = enYeni;
+    kaynak.okundu().catchError((_) {});
+  }
+
   Future<void> _mesajMenusu(Mesaj m) async {
-    final benim = m.yazar == VeriServisi.ornek.uid;
-    final silebilir = benim || widget.sunucu.sahip == VeriServisi.ornek.uid;
+    final kaynak = widget.kaynak!;
     final secim = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: Renk.panel,
@@ -96,7 +208,7 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
               title: const Text('Metni kopyala'),
               onTap: () => Navigator.pop(context, 'kopyala'),
             ),
-            if (silebilir)
+            if (kaynak.silebilir(m))
               ListTile(
                 leading: const Icon(Icons.delete_outline, color: Renk.tehlike),
                 title: const Text(
@@ -114,26 +226,23 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
       await Clipboard.setData(ClipboardData(text: m.metin));
       if (mounted) bildir(context, 'Kopyalandı.');
     } else if (secim == 'sil') {
-      await dene(
-        context,
-        () => VeriServisi.ornek.mesajSil(widget.sunucu.id, widget.kanal!.id, m.id),
-      );
+      await dene(context, () => kaynak.sil(m.id));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final kanal = widget.kanal;
+    final kaynak = widget.kaynak;
     return Column(
       children: [
-        _baslik(kanal),
+        _baslik(kaynak),
         const Divider(),
         Expanded(
-          child: kanal == null
-              ? const Center(
+          child: kaynak == null
+              ? Center(
                   child: Text(
-                    'Bu sunucuda henüz kanal yok.',
-                    style: TextStyle(color: Renk.soluk),
+                    widget.bosMetin,
+                    style: const TextStyle(color: Renk.soluk),
                   ),
                 )
               : StreamBuilder<List<Mesaj>>(
@@ -150,16 +259,23 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
                     if (!durum.hasData) {
                       return const Center(child: CircularProgressIndicator());
                     }
-                    return _liste(kanal, durum.data!);
+                    final mesajlar = durum.data!;
+                    WidgetsBinding.instance.addPostFrameCallback(
+                      (_) => _okunduIsaretle(mesajlar),
+                    );
+                    return ListenableBuilder(
+                      listenable: widget.profiller,
+                      builder: (context, _) => _liste(kaynak, mesajlar),
+                    );
                   },
                 ),
         ),
-        if (kanal != null) _yazmaKutusu(kanal),
+        if (kaynak != null) _yazmaKutusu(kaynak),
       ],
     );
   }
 
-  Widget _baslik(Kanal? kanal) {
+  Widget _baslik(SohbetKaynagi? kaynak) {
     return SizedBox(
       height: 52,
       child: Row(
@@ -167,17 +283,19 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
           const SizedBox(width: 8),
           if (widget.onMenu != null)
             IconButton(
-              tooltip: 'Sunucular ve kanallar',
+              tooltip: 'Menü',
               icon: const Icon(Icons.menu),
               onPressed: widget.onMenu,
             )
           else
             const SizedBox(width: 8),
-          const Icon(Icons.tag, color: Renk.soluk),
-          const SizedBox(width: 6),
+          if (kaynak != null) ...[
+            kaynak.baslikSimgesi,
+            const SizedBox(width: 8),
+          ],
           Expanded(
             child: Text(
-              kanal?.ad ?? widget.sunucu.ad,
+              kaynak?.baslik ?? '',
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
             ),
@@ -194,11 +312,11 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
     );
   }
 
-  Widget _liste(Kanal kanal, List<Mesaj> mesajlar) {
+  Widget _liste(SohbetKaynagi kaynak, List<Mesaj> mesajlar) {
     if (mesajlar.isEmpty) {
       return Align(
         alignment: Alignment.bottomLeft,
-        child: SingleChildScrollView(child: _KanalBasi(kanal: kanal)),
+        child: SingleChildScrollView(child: kaynak.baslangic()),
       );
     }
     // Liste ters çevrili: en yeni mesaj en altta (index 0).
@@ -207,12 +325,13 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
       padding: const EdgeInsets.only(bottom: 12),
       itemCount: mesajlar.length + 1,
       itemBuilder: (context, i) {
-        if (i == mesajlar.length) return _KanalBasi(kanal: kanal);
+        if (i == mesajlar.length) return kaynak.baslangic();
         final m = mesajlar[i];
         final onceki = i + 1 < mesajlar.length ? mesajlar[i + 1] : null;
         final yeniGun = onceki == null || !_ayniGun(onceki.zaman, m.zaman);
         // Aynı kişinin 5 dk içindeki ardışık mesajları tek blokta toplanır.
-        final devam = !yeniGun &&
+        final devam =
+            !yeniGun &&
             onceki.yazar == m.yazar &&
             m.zaman.difference(onceki.zaman).inMinutes < 5;
         final ad = widget.profiller[m.yazar]?.ad ?? m.yazarAd;
@@ -232,7 +351,7 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
     );
   }
 
-  Widget _yazmaKutusu(Kanal kanal) {
+  Widget _yazmaKutusu(SohbetKaynagi kaynak) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: Container(
@@ -249,14 +368,13 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
                 child: TextField(
                   controller: _metin,
                   focusNode: _odak,
-                  autofocus: true,
                   minLines: 1,
                   maxLines: 6,
                   maxLength: 2000,
                   keyboardType: TextInputType.multiline,
                   textInputAction: TextInputAction.newline,
                   decoration: InputDecoration(
-                    hintText: '#${kanal.ad} kanalına mesaj gönder',
+                    hintText: kaynak.ipucu,
                     counterText: '',
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 16,
@@ -288,8 +406,18 @@ String _ikiHane(int n) => n.toString().padLeft(2, '0');
 String _saat(DateTime t) => '${_ikiHane(t.hour)}:${_ikiHane(t.minute)}';
 
 const _aylar = [
-  'Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran',
-  'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık',
+  'Ocak',
+  'Şubat',
+  'Mart',
+  'Nisan',
+  'Mayıs',
+  'Haziran',
+  'Temmuz',
+  'Ağustos',
+  'Eylül',
+  'Ekim',
+  'Kasım',
+  'Aralık',
 ];
 
 String _zamanEtiketi(DateTime t) {
@@ -374,17 +502,17 @@ class _MesajSatiriState extends State<_MesajSatiri> {
                 width: 40,
                 child: widget.devam
                     ? (_uzerinde
-                        ? Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              _saat(m.zaman),
-                              style: const TextStyle(
-                                color: Renk.soluk,
-                                fontSize: 10,
+                          ? Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                _saat(m.zaman),
+                                style: const TextStyle(
+                                  color: Renk.soluk,
+                                  fontSize: 10,
+                                ),
                               ),
-                            ),
-                          )
-                        : null)
+                            )
+                          : null)
                     : Avatar(uid: m.yazar, ad: widget.ad),
               ),
               const SizedBox(width: 14),
@@ -445,10 +573,16 @@ class _MesajSatiriState extends State<_MesajSatiri> {
   }
 }
 
-class _KanalBasi extends StatelessWidget {
-  final Kanal kanal;
+class _SohbetBasi extends StatelessWidget {
+  final Widget simge;
+  final String baslik;
+  final String alt;
 
-  const _KanalBasi({required this.kanal});
+  const _SohbetBasi({
+    required this.simge,
+    required this.baslik,
+    required this.alt,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -461,22 +595,20 @@ class _KanalBasi extends StatelessWidget {
           Container(
             width: 64,
             height: 64,
+            alignment: Alignment.center,
             decoration: const BoxDecoration(
               color: Renk.yuzey,
               shape: BoxShape.circle,
             ),
-            child: const Icon(Icons.tag, size: 36),
+            child: simge,
           ),
           const SizedBox(height: 12),
           Text(
-            '#${kanal.ad} kanalına hoş geldin!',
+            baslik,
             style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 4),
-          Text(
-            '#${kanal.ad} kanalının başlangıcı burası.',
-            style: const TextStyle(color: Renk.soluk),
-          ),
+          Text(alt, style: const TextStyle(color: Renk.soluk)),
         ],
       ),
     );

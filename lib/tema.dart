@@ -50,10 +50,8 @@ ThemeData temaOlustur() {
     scaffoldBackgroundColor: Renk.sohbet,
   );
   return temel.copyWith(
-    textTheme: GoogleFonts.interTextTheme(temel.textTheme).apply(
-      bodyColor: Renk.yazi,
-      displayColor: Renk.yazi,
-    ),
+    textTheme: GoogleFonts.interTextTheme(temel.textTheme)
+        .apply(bodyColor: Renk.yazi, displayColor: Renk.yazi),
     dividerTheme: const DividerThemeData(color: Renk.cizgi, space: 1),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,

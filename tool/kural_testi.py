@@ -27,7 +27,16 @@ def istek(yontem, url, govde=None, token=None):
         return h.code, json.loads(h.read() or b"{}")
 
 
+SAHTE_ZAMAN = object()  # sunucu saati yerine elle yazılmış eski bir tarih
+
+
 def deger(v):
+    if v is None:
+        return {"nullValue": None}
+    if v is SAHTE_ZAMAN:
+        return {"timestampValue": "2020-01-01T00:00:00Z"}
+    if isinstance(v, dict):
+        return {"mapValue": {"fields": alanlar(v)}}
     if isinstance(v, bool):
         return {"booleanValue": v}
     if isinstance(v, int):
@@ -49,10 +58,13 @@ def kullanici(eposta):
     return y["localId"], y["idToken"]
 
 
-def yaz(token, yollar_ve_veri, sunucu_zamani=(), dizi_ekle=None, guncelle=False, sil=()):
-    """Tek bir commit (batch) gönderir; HTTP durum kodunu döner."""
+def yaz(token, yollar_ve_veri, sunucu_zamani=(), dizi_ekle=None, guncelle=False, sil=(),
+        guncellenecek=()):
+    """Tek bir commit (batch) gönderir; HTTP durum kodunu döner.
+    guncelle=True hepsini, guncellenecek=[yol] yalnızca o belgeleri günceller."""
     yazimlar = []
     for yol, veri in yollar_ve_veri:
+        guncelle_bu = guncelle or yol in guncellenecek
         w = {"update": {"name": f"{KOK}/{yol}", "fields": alanlar(veri)}}
         donusum = [{"fieldPath": a, "setToServerValue": "REQUEST_TIME"}
                    for (y2, a) in sunucu_zamani if y2 == yol]
@@ -61,7 +73,7 @@ def yaz(token, yollar_ve_veri, sunucu_zamani=(), dizi_ekle=None, guncelle=False,
                             "appendMissingElements": {"values": [deger(dizi_ekle[2])]}})
         if donusum:
             w["updateTransforms"] = donusum
-        if guncelle:
+        if guncelle_bu:
             w["updateMask"] = {"fieldPaths": list(veri.keys())}
             w["currentDocument"] = {"exists": True}
         yazimlar.append(w)
@@ -179,6 +191,122 @@ def main():
     bekle("sahip sunucuyu siler",
           yaz(t_ali, [], sil=["sunucular/s1/kanallar/k1", "sunucular/s1/kanallar/k2",
                               f"davetler/{kod}", "sunucular/s1"]), True)
+
+    # ---------- Kullanıcı adları ----------
+    can, t_can = kullanici("can@test.com")
+    bekle("profil + kullanıcı adı tek batch",
+          yaz(t_can, [(f"kullanicilar/{can}", {"ad": "Can", "etiket": "can_42"}),
+                      ("kullaniciAdlari/can_42", {"uid": can})]), True)
+    bekle("başkasının kullanıcı adını kapamaz",
+          yaz(t_kotu, [(f"kullanicilar/{kotu}", {"etiket": "can_42"}),
+                       ("kullaniciAdlari/can_42", {"uid": kotu})], guncellenecek=[f"kullanicilar/{kotu}"]), False)
+    bekle("profile işlenmeyen kullanıcı adı açılamaz",
+          yaz(t_kotu, [("kullaniciAdlari/bosta", {"uid": kotu})]), False)
+    bekle("geçersiz karakterli kullanıcı adı reddedilir",
+          yaz(t_kotu, [(f"kullanicilar/{kotu}", {"etiket": "Büyük Harf"}),
+                       ("kullaniciAdlari/Büyük Harf", {"uid": kotu})], guncellenecek=[f"kullanicilar/{kotu}"]), False)
+    bekle("eski hesap kullanıcı adını sonradan seçer",
+          yaz(t_ayse, [(f"kullanicilar/{ayse}", {"etiket": "ayse"}),
+                       ("kullaniciAdlari/ayse", {"uid": ayse})], guncellenecek=[f"kullanicilar/{ayse}"]), True)
+    bekle("kullanıcı adı bir kez seçildikten sonra değişmez",
+          yaz(t_ayse, [(f"kullanicilar/{ayse}", {"etiket": "ayse2"}),
+                       ("kullaniciAdlari/ayse2", {"uid": ayse})], guncellenecek=[f"kullanicilar/{ayse}"]), False)
+    bekle("girişsiz biri ad uygunluğunu sorgulayabilir",
+          oku(None, "kullaniciAdlari/can_42"), True)
+
+    # ---------- Çevrimiçi ve okunmamış ----------
+    bekle("nabız (sunucu saati) yazılır",
+          yaz(t_can, [(f"kullanicilar/{can}", {})], guncelle=True,
+              sunucu_zamani=[(f"kullanicilar/{can}", "sonGorulme")]), True)
+    bekle("sahte 'son görülme' yazılamaz",
+          yaz(t_can, [(f"kullanicilar/{can}", {"sonGorulme": SAHTE_ZAMAN})], guncelle=True), False)
+
+    yaz(t_ali, [("sunucular/s3", {**sunucu, "davetKodu": "QQQQ2222"}),
+                ("davetler/QQQQ2222", {"sunucuId": "s3"}),
+                ("sunucular/s3/kanallar/k1", {"ad": "genel", "sira": 0})])
+    yaz(t_can, [("sunucular/s3", {"sonKod": "QQQQ2222"})],
+        dizi_ekle=("sunucular/s3", "uyeler", can), guncelle=True)
+    bekle("üye mesajla birlikte kanalın sonMesaj'ını günceller",
+          yaz(t_can, [("sunucular/s3/kanallar/k1/mesajlar/m1",
+                       {"yazar": can, "yazarAd": "Can", "metin": "selam"}),
+                      ("sunucular/s3/kanallar/k1", {})],
+              guncellenecek=["sunucular/s3/kanallar/k1"],
+              sunucu_zamani=[("sunucular/s3/kanallar/k1/mesajlar/m1", "zaman"),
+                             ("sunucular/s3/kanallar/k1", "sonMesaj")]), True)
+    bekle("üye kanal adını sonMesaj kılıfıyla değiştiremez",
+          yaz(t_can, [("sunucular/s3/kanallar/k1", {"ad": "hack"})], guncelle=True,
+              sunucu_zamani=[("sunucular/s3/kanallar/k1", "sonMesaj")]), False)
+    bekle("üye olmayan sonMesaj'ı oynatamaz",
+          yaz(t_kotu, [("sunucular/s3/kanallar/k1", {})], guncelle=True,
+              sunucu_zamani=[("sunucular/s3/kanallar/k1", "sonMesaj")]), False)
+    bekle("kendi okuma işaretini yazar",
+          yaz(t_can, [(f"kullanicilar/{can}/okunan/s3_k1", {})],
+              sunucu_zamani=[(f"kullanicilar/{can}/okunan/s3_k1", "zaman")]), True)
+    bekle("başkasının okuma işaretine dokunamaz",
+          yaz(t_kotu, [(f"kullanicilar/{can}/okunan/s3_k1", {})],
+              sunucu_zamani=[(f"kullanicilar/{can}/okunan/s3_k1", "zaman")]), False)
+    bekle("başkasının okuma işaretlerini okuyamaz",
+          oku(t_kotu, f"kullanicilar/{can}/okunan/s3_k1"), False)
+
+    # ---------- Arkadaşlık ----------
+    cift = sorted([can, ayse])
+    cid = f"{cift[0]}_{cift[1]}"
+    bekle("DM arkadaş olmadan açılamaz",
+          yaz(t_can, [(f"dmler/{cid}", {"uyeler": cift, "sonMesaj": "",
+                                        "sonZaman": None, "okundu": {}})]), False)
+    bekle("başkası adına istek gönderemez",
+          yaz(t_can, [(f"arkadasliklar/{cid}", {"uyeler": cift, "gonderen": ayse,
+                                                "durum": "bekliyor"})]), False)
+    bekle("isteği doğrudan 'kabul' açamaz",
+          yaz(t_can, [(f"arkadasliklar/{cid}", {"uyeler": cift, "gonderen": can,
+                                                "durum": "kabul"})]), False)
+    bekle("kimliği ters sırada olan istek reddedilir",
+          yaz(t_can, [(f"arkadasliklar/{cift[1]}_{cift[0]}",
+                       {"uyeler": cift[::-1], "gonderen": can, "durum": "bekliyor"})]), False)
+    bekle("arkadaşlık isteği gönderilir",
+          yaz(t_can, [(f"arkadasliklar/{cid}", {"uyeler": cift, "gonderen": can,
+                                                "durum": "bekliyor"})]), True)
+    bekle("aynı isteği tekrar gönderemez (üzerine yazamaz)",
+          yaz(t_can, [(f"arkadasliklar/{cid}", {"uyeler": cift, "gonderen": can,
+                                                "durum": "bekliyor"})]), False)
+    bekle("gönderen kendi isteğini kabul edemez",
+          yaz(t_can, [(f"arkadasliklar/{cid}", {"durum": "kabul"})], guncelle=True), False)
+    bekle("üçüncü kişi isteği okuyamaz", oku(t_kotu, f"arkadasliklar/{cid}"), False)
+    bekle("alan kişi isteği kabul eder",
+          yaz(t_ayse, [(f"arkadasliklar/{cid}", {"durum": "kabul"})], guncelle=True), True)
+
+    # ---------- Özel mesajlar ----------
+    bekle("arkadaşlar DM açar",
+          yaz(t_can, [(f"dmler/{cid}", {"uyeler": cift, "sonMesaj": "",
+                                        "sonZaman": None, "okundu": {}})]), True)
+    bekle("DM mesajı + önizleme + okundu tek batch",
+          yaz(t_can, [(f"dmler/{cid}/mesajlar/m1",
+                       {"yazar": can, "yazarAd": "Can", "metin": "naber"}),
+                      (f"dmler/{cid}", {"sonMesaj": "naber"})],
+              guncellenecek=[f"dmler/{cid}"],
+              sunucu_zamani=[(f"dmler/{cid}/mesajlar/m1", "zaman"),
+                             (f"dmler/{cid}", "sonZaman"),
+                             (f"dmler/{cid}", f"okundu.`{can}`")]), True)
+    bekle("karşı taraf DM'i okur", oku(t_ayse, f"dmler/{cid}/mesajlar/m1"), True)
+    bekle("üçüncü kişi DM'i okuyamaz", oku(t_kotu, f"dmler/{cid}/mesajlar/m1"), False)
+    bekle("üçüncü kişi DM'e yazamaz",
+          yaz(t_kotu, [(f"dmler/{cid}/mesajlar/m9",
+                        {"yazar": kotu, "yazarAd": "Kötü", "metin": "spam"})],
+              sunucu_zamani=[(f"dmler/{cid}/mesajlar/m9", "zaman")]), False)
+    bekle("kendi okundu işaretini günceller",
+          yaz(t_ayse, [(f"dmler/{cid}", {})], guncelle=True,
+              sunucu_zamani=[(f"dmler/{cid}", f"okundu.`{ayse}`")]), True)
+    bekle("karşı tarafın okundu işaretini değiştiremez",
+          yaz(t_ayse, [(f"dmler/{cid}", {})], guncelle=True,
+              sunucu_zamani=[(f"dmler/{cid}", f"okundu.`{can}`")]), False)
+    bekle("karşı tarafın mesajını silemez",
+          yaz(t_ayse, [], sil=[f"dmler/{cid}/mesajlar/m1"]), False)
+    bekle("arkadaşlıktan çıkarır",
+          yaz(t_ayse, [], sil=[f"arkadasliklar/{cid}"]), True)
+    bekle("arkadaşlık bitince DM'e yeni mesaj yazılamaz",
+          yaz(t_can, [(f"dmler/{cid}/mesajlar/m2",
+                       {"yazar": can, "yazarAd": "Can", "metin": "hey"})],
+              sunucu_zamani=[(f"dmler/{cid}/mesajlar/m2", "zaman")]), False)
 
     print(f"\n{sum(sonuclar)}/{len(sonuclar)} test geçti")
     sys.exit(0 if all(sonuclar) else 1)

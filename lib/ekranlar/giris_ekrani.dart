@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../servis/veri_servisi.dart';
 import '../tema.dart';
+import 'profil_kurulum.dart';
 
 class GirisEkrani extends StatefulWidget {
   const GirisEkrani({super.key});
@@ -15,6 +16,7 @@ class _GirisEkraniState extends State<GirisEkrani> {
   final _ad = TextEditingController();
   final _eposta = TextEditingController();
   final _sifre = TextEditingController();
+  final _etiket = TextEditingController();
   bool _kayit = false;
   bool _bekliyor = false;
   String? _hata;
@@ -24,6 +26,7 @@ class _GirisEkraniState extends State<GirisEkrani> {
     _ad.dispose();
     _eposta.dispose();
     _sifre.dispose();
+    _etiket.dispose();
     super.dispose();
   }
 
@@ -36,7 +39,12 @@ class _GirisEkraniState extends State<GirisEkrani> {
     try {
       final servis = VeriServisi.ornek;
       if (_kayit) {
-        await servis.kayitOl(_eposta.text.trim(), _sifre.text, _ad.text.trim());
+        await servis.kayitOl(
+          _eposta.text.trim(),
+          _sifre.text,
+          _ad.text.trim(),
+          VeriServisi.etiketDuzelt(_etiket.text),
+        );
       } else {
         await servis.girisYap(_eposta.text.trim(), _sifre.text);
       }
@@ -117,6 +125,8 @@ class _GirisEkraniState extends State<GirisEkrani> {
                             : null,
                       ),
                       const SizedBox(height: 4),
+                      KullaniciAdiAlani(denetleyici: _etiket),
+                      const SizedBox(height: 12),
                     ],
                     TextFormField(
                       controller: _eposta,

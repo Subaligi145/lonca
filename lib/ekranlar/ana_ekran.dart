@@ -1,15 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../servis/modeller.dart';
 import '../servis/veri_servisi.dart';
 import '../tema.dart';
+import 'ana_sayfa.dart';
+import 'kisi_karti.dart';
 import 'ortak.dart';
 import 'paneller.dart';
+import 'profil_kurulum.dart';
 import 'sohbet_paneli.dart';
 
 /// Discord benzeri ana düzen:
-/// geniş ekranda  [sunucular | kanallar | sohbet | üyeler],
-/// telefonda sohbet tam ekran, sunucu/kanal listesi soldan, üyeler sağdan açılır.
+/// geniş ekranda  [sunucular | kanallar/DM'ler | sohbet | üyeler],
+/// telefonda sohbet tam ekran, sol liste soldan, üyeler sağdan açılır.
 class AnaEkran extends StatefulWidget {
   const AnaEkran({super.key});
 
@@ -20,45 +25,132 @@ class AnaEkran extends StatefulWidget {
 class _AnaEkranState extends State<AnaEkran> {
   final _servis = VeriServisi.ornek;
   final _iskelet = GlobalKey<ScaffoldState>();
-  late final Stream<Profil> _profil = _servis.profilim();
-  late final Stream<List<Sunucu>> _sunucular = _servis.sunucularim();
+  final _depo = ProfilDeposu();
+  final _abonelikler = <StreamSubscription<Object?>>[];
 
+  // Canlı veriler
+  Profil? _profil;
+  bool _profilGeldi = false;
+  List<Sunucu>? _sunucular;
+  List<Arkadaslik> _arkadasliklar = const [];
+  List<Dm> _dmler = const [];
+  Map<String, DateTime> _okunan = const {};
+
+  // Seçili sunucunun kanalları
+  String? _kanalSunucusu;
+  StreamSubscription<List<Kanal>>? _kanalAboneligi;
+  List<Kanal>? _kanallar;
+
+  // Seçim
+  bool _anaSayfa = false;
   String? _seciliSunucu;
   final _seciliKanallar = <String, String>{}; // sunucuId -> kanalId
+  String? _seciliDm;
 
-  // Kanal akışını sunucu değişmedikçe yeniden açmamak için önbellek.
-  String? _kanalAkisiSunucu;
-  Stream<List<Kanal>>? _kanalAkisi;
+  Timer? _saat;
+  int _tik = 0;
+  late final AppLifecycleListener _yasam;
 
-  // Üye profilleri, üye listesi değişince yeniden çekilir.
-  String? _profilAnahtari;
-  Future<Map<String, Profil>>? _profiller;
-
-  Stream<List<Kanal>> _kanallar(String sid) {
-    if (_kanalAkisiSunucu != sid) {
-      _kanalAkisiSunucu = sid;
-      _kanalAkisi = _servis.kanallar(sid);
+  @override
+  void initState() {
+    super.initState();
+    void dinle<T>(Stream<T> akis, void Function(T) f) {
+      _abonelikler.add(
+        akis.listen(
+          (v) => setState(() => f(v)),
+          onError: (Object e) {
+            debugPrint('Akış hatası: $e');
+          },
+        ),
+      );
     }
-    return _kanalAkisi!;
+
+    dinle(_servis.profilim(), (p) {
+      _profil = p;
+      _profilGeldi = true;
+    });
+    dinle(_servis.sunucularim(), (s) => _sunucular = s);
+    dinle(_servis.arkadasliklar(), (a) => _arkadasliklar = a);
+    dinle(_servis.dmler(), (d) => _dmler = d);
+    dinle(_servis.okunanlar(), (o) => _okunan = o);
+    _depo.addListener(_yenile);
+
+    // Her dakika: çevrimiçi göstergelerini tazele; iki dakikada bir nabız.
+    _nabiz();
+    _saat = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (++_tik % 2 == 0) _nabiz();
+      _yenile();
+    });
+    _yasam = AppLifecycleListener(onResume: _nabiz);
   }
 
-  Future<Map<String, Profil>> _uyeProfilleri(Sunucu s) {
-    final anahtar = '${s.id}:${s.uyeler.join(',')}';
-    if (_profilAnahtari != anahtar) {
-      _profilAnahtari = anahtar;
-      _profiller = _servis.profiller(s.uyeler);
+  void _yenile() {
+    if (mounted) setState(() {});
+  }
+
+  void _nabiz() {
+    // Profil henüz yoksa güncelleme reddedilir; sessizce geç.
+    _servis.nabiz().catchError((_) {});
+  }
+
+  @override
+  void dispose() {
+    for (final a in _abonelikler) {
+      a.cancel();
     }
-    return _profiller!;
+    _kanalAboneligi?.cancel();
+    _saat?.cancel();
+    _yasam.dispose();
+    _depo
+      ..removeListener(_yenile)
+      ..dispose();
+    super.dispose();
   }
 
-  void _sunucuSec(String sid) {
-    setState(() => _seciliSunucu = sid);
+  void _kanallariIzle(String sid) {
+    if (_kanalSunucusu == sid) return;
+    _kanalSunucusu = sid;
+    _kanallar = null;
+    _kanalAboneligi?.cancel();
+    _kanalAboneligi = _servis
+        .kanallar(sid)
+        .listen((k) => setState(() => _kanallar = k), onError: (_) {});
   }
+
+  // ---------- Seçim ----------
+
+  void _cekmeceyiKapat() {
+    if (_iskelet.currentState?.isDrawerOpen ?? false) Navigator.pop(context);
+  }
+
+  void _sunucuSec(String sid) => setState(() {
+    _anaSayfa = false;
+    _seciliSunucu = sid;
+  });
+
+  void _anaSayfayaGec() => setState(() => _anaSayfa = true);
 
   void _kanalSec(String sid, String kid) {
     setState(() => _seciliKanallar[sid] = kid);
-    if (_iskelet.currentState?.isDrawerOpen ?? false) {
-      Navigator.pop(context);
+    _cekmeceyiKapat();
+  }
+
+  void _dmSec(String? id) {
+    setState(() => _seciliDm = id);
+    _cekmeceyiKapat();
+  }
+
+  Future<void> _mesajAt(String uid) async {
+    try {
+      final id = await _servis.dmAc(uid);
+      if (!mounted) return;
+      setState(() {
+        _anaSayfa = true;
+        _seciliDm = id;
+      });
+      _cekmeceyiKapat();
+    } catch (e) {
+      if (mounted) bildir(context, hataMetni(e), hata: true);
     }
   }
 
@@ -67,147 +159,205 @@ class _AnaEkranState extends State<AnaEkran> {
     if (sid != null) _sunucuSec(sid);
   }
 
+  void _kisiGoster(Profil p) {
+    Arkadaslik? iliski;
+    for (final a in _arkadasliklar) {
+      if (a.diger == p.uid) iliski = a;
+    }
+    kisiKartiGoster(context, profil: p, iliski: iliski, onMesaj: _mesajAt);
+  }
+
+  // ---------- Çizim ----------
+
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<Profil>(
-      stream: _profil,
-      builder: (context, profilDurum) {
-        final profil = profilDurum.data;
-        // Kayıttan hemen sonra profil belgesi birkaç an gecikebilir.
-        if (profil == null) {
-          return const Scaffold(
-            backgroundColor: Renk.zemin,
-            body: Center(child: CircularProgressIndicator()),
-          );
+    return ValueListenableBuilder<bool>(
+      valueListenable: _servis.kayitSuruyor,
+      builder: (context, kayit, _) {
+        final profil = _profil;
+        if (kayit || !_profilGeldi) return _yukleniyor();
+        if (profil == null || profil.etiket == null) {
+          return ProfilKurulum(mevcut: profil);
         }
-        return StreamBuilder<List<Sunucu>>(
-          stream: _sunucular,
-          builder: (context, sunucuDurum) {
-            final sunucular = sunucuDurum.data ?? const <Sunucu>[];
-            Sunucu? aktif;
-            for (final s in sunucular) {
-              if (s.id == _seciliSunucu) aktif = s;
-            }
-            aktif ??= sunucular.isEmpty ? null : sunucular.first;
-            return _duzen(profil, sunucular, aktif, sunucuDurum.hasData);
-          },
-        );
+        return _duzen(profil);
       },
     );
   }
 
-  Widget _duzen(
-    Profil profil,
-    List<Sunucu> sunucular,
-    Sunucu? aktif,
-    bool yuklendi,
-  ) {
+  Widget _yukleniyor() => const Scaffold(
+    backgroundColor: Renk.zemin,
+    body: Center(child: CircularProgressIndicator()),
+  );
+
+  Widget _duzen(Profil profil) {
+    final sunucular = _sunucular;
+    if (sunucular == null) return _yukleniyor();
+    final ben = _servis.uid;
+
+    // Hangi sunucu seçili? Seçili olan silindiyse/ayrıldıysak ilkine düş.
+    Sunucu? aktif;
+    if (!_anaSayfa) {
+      for (final s in sunucular) {
+        if (s.id == _seciliSunucu) aktif = s;
+      }
+      aktif ??= sunucular.isEmpty ? null : sunucular.first;
+    }
+
+    // İzlenecek profiller: üyeler + arkadaşlar + DM karşıları.
+    _depo.izle([
+      ben,
+      ...?aktif?.uyeler,
+      for (final a in _arkadasliklar) a.diger,
+      for (final d in _dmler) d.diger,
+    ]);
+
+    final gelenIstek = _arkadasliklar.where((a) => a.gelenIstek(ben)).length;
+    final okunmamisDm = _dmler
+        .where((d) => d.okunmamis(ben) && !(aktif == null && d.id == _seciliDm))
+        .length;
+
     final rayi = SunucuRayi(
       sunucular: sunucular,
       seciliId: aktif?.id,
       onSec: _sunucuSec,
+      onAna: _anaSayfayaGec,
       onEkle: _sunucuEkle,
+      anaRozet: gelenIstek + okunmamisDm,
     );
 
-    if (aktif == null) {
-      return Scaffold(
-        backgroundColor: Renk.sohbet,
-        body: SafeArea(
-          child: Row(
-            children: [
-              rayi,
-              Expanded(
-                child: yuklendi
-                    ? HosGeldin(profil: profil, onEkle: _sunucuEkle)
-                    : const Center(child: CircularProgressIndicator()),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
+    return LayoutBuilder(
+      builder: (context, olcu) {
+        final genis = olcu.maxWidth >= 900;
+        final uyeSabit = olcu.maxWidth >= 1250;
+        final VoidCallback? menu = genis
+            ? null
+            : () => _iskelet.currentState?.openDrawer();
 
-    final sunucu = aktif;
-    return StreamBuilder<List<Kanal>>(
-      stream: _kanallar(sunucu.id),
-      builder: (context, kanalDurum) {
-        final kanallar = kanalDurum.data ?? const <Kanal>[];
-        Kanal? kanal;
-        for (final k in kanallar) {
-          if (k.id == _seciliKanallar[sunucu.id]) kanal = k;
-        }
-        kanal ??= kanallar.isEmpty ? null : kanallar.first;
+        final Widget solPanel;
+        final Widget orta;
+        Widget? uyePaneli;
 
-        return FutureBuilder<Map<String, Profil>>(
-          future: _uyeProfilleri(sunucu),
-          builder: (context, profilDurum) {
-            final uyeler = profilDurum.data ?? const <String, Profil>{};
-            final kanalPaneli = KanalPaneli(
-              sunucu: sunucu,
-              kanallar: kanallar,
-              seciliKanalId: kanal?.id,
-              profil: profil,
-              onKanalSec: (kid) => _kanalSec(sunucu.id, kid),
+        if (aktif == null) {
+          // Ana sayfa: arkadaşlar + özel mesajlar
+          solPanel = AnaPaneli(
+            profil: profil,
+            dmler: _dmler,
+            profiller: _depo,
+            seciliDm: _seciliDm,
+            bekleyenIstek: gelenIstek,
+            onArkadaslar: () => _dmSec(null),
+            onDm: _dmSec,
+          );
+          final dmId = _seciliDm;
+          if (dmId == null) {
+            orta = ArkadaslarEkrani(
+              arkadasliklar: _arkadasliklar,
+              profiller: _depo,
+              onMesaj: _mesajAt,
+              onSunucuEkle: _sunucuEkle,
+              sunucuYok: sunucular.isEmpty,
+              onMenu: menu,
             );
-            final uyePaneli = UyePaneli(sunucu: sunucu, profiller: uyeler);
+          } else {
+            final diger = dmId
+                .split('_')
+                .firstWhere((u) => u != ben, orElse: () => ben);
+            final p = _depo[diger];
+            final kaynak = DmKaynagi(
+              dmId: dmId,
+              digerUid: diger,
+              digerAd: p?.ad ?? '…',
+              cevrimici: p?.cevrimici,
+            );
+            orta = SohbetPaneli(
+              key: ValueKey(kaynak.anahtar),
+              kaynak: kaynak,
+              profil: profil,
+              profiller: _depo,
+              onMenu: menu,
+            );
+          }
+        } else {
+          final sunucu = aktif;
+          _kanallariIzle(sunucu.id);
+          final kanallar = _kanallar ?? const <Kanal>[];
+          Kanal? kanal;
+          for (final k in kanallar) {
+            if (k.id == _seciliKanallar[sunucu.id]) kanal = k;
+          }
+          kanal ??= kanallar.isEmpty ? null : kanallar.first;
 
-            return LayoutBuilder(
-              builder: (context, olcu) {
-                final genis = olcu.maxWidth >= 900;
-                final uyeSabit = olcu.maxWidth >= 1250;
-                final sohbet = SohbetPaneli(
-                  key: ValueKey('${sunucu.id}/${kanal?.id}'),
-                  sunucu: sunucu,
-                  kanal: kanal,
-                  profil: profil,
-                  profiller: uyeler,
-                  onMenu: genis
-                      ? null
-                      : () => _iskelet.currentState?.openDrawer(),
-                  onUyeler: uyeSabit
-                      ? null
-                      : () => _iskelet.currentState?.openEndDrawer(),
-                );
+          final okunmamis = <String>{};
+          for (final k in kanallar) {
+            final son = k.sonMesaj;
+            if (son == null || k.id == kanal?.id) continue;
+            final okuma = _okunan[VeriServisi.kanalAnahtari(sunucu.id, k.id)];
+            if (okuma == null || son.isAfter(okuma)) okunmamis.add(k.id);
+          }
 
-                return Scaffold(
-                  key: _iskelet,
-                  backgroundColor: Renk.sohbet,
-                  drawer: genis
-                      ? null
-                      : Drawer(
-                          width: 72 + 260,
-                          backgroundColor: Renk.panel,
-                          shape: const RoundedRectangleBorder(),
-                          child: SafeArea(
-                            child: Row(
-                              children: [rayi, Expanded(child: kanalPaneli)],
-                            ),
-                          ),
-                        ),
-                  endDrawer: uyeSabit
-                      ? null
-                      : Drawer(
-                          width: 260,
-                          backgroundColor: Renk.panel,
-                          shape: const RoundedRectangleBorder(),
-                          child: SafeArea(child: uyePaneli),
-                        ),
-                  body: SafeArea(
+          solPanel = KanalPaneli(
+            sunucu: sunucu,
+            kanallar: kanallar,
+            seciliKanalId: kanal?.id,
+            profil: profil,
+            okunmamis: okunmamis,
+            onKanalSec: (kid) => _kanalSec(sunucu.id, kid),
+          );
+          final kaynak = kanal == null ? null : KanalKaynagi(sunucu, kanal);
+          orta = SohbetPaneli(
+            key: ValueKey(kaynak?.anahtar ?? 'bos/${sunucu.id}'),
+            kaynak: _kanallar == null ? null : kaynak,
+            bosMetin: _kanallar == null ? '' : 'Bu sunucuda henüz kanal yok.',
+            profil: profil,
+            profiller: _depo,
+            onMenu: menu,
+            onUyeler: uyeSabit
+                ? null
+                : () => _iskelet.currentState?.openEndDrawer(),
+          );
+          uyePaneli = UyePaneli(
+            sunucu: sunucu,
+            profiller: _depo,
+            onKisi: _kisiGoster,
+          );
+        }
+
+        return Scaffold(
+          key: _iskelet,
+          backgroundColor: Renk.sohbet,
+          drawer: genis
+              ? null
+              : Drawer(
+                  width: 72 + 260,
+                  backgroundColor: Renk.panel,
+                  shape: const RoundedRectangleBorder(),
+                  child: SafeArea(
                     child: Row(
                       children: [
-                        if (genis) ...[
-                          rayi,
-                          SizedBox(width: 250, child: kanalPaneli),
-                        ],
-                        Expanded(child: sohbet),
-                        if (uyeSabit) SizedBox(width: 240, child: uyePaneli),
+                        rayi,
+                        Expanded(child: solPanel),
                       ],
                     ),
                   ),
-                );
-              },
-            );
-          },
+                ),
+          endDrawer: uyeSabit || uyePaneli == null
+              ? null
+              : Drawer(
+                  width: 260,
+                  backgroundColor: Renk.panel,
+                  shape: const RoundedRectangleBorder(),
+                  child: SafeArea(child: uyePaneli),
+                ),
+          body: SafeArea(
+            child: Row(
+              children: [
+                if (genis) ...[rayi, SizedBox(width: 250, child: solPanel)],
+                Expanded(child: orta),
+                if (uyeSabit && uyePaneli != null)
+                  SizedBox(width: 240, child: uyePaneli),
+              ],
+            ),
+          ),
         );
       },
     );

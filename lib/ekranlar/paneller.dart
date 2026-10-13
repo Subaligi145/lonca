@@ -11,16 +11,24 @@ import 'ortak.dart';
 
 class SunucuRayi extends StatelessWidget {
   final List<Sunucu> sunucular;
+
+  /// null = ana sayfa (arkadaşlar ve özel mesajlar) seçili.
   final String? seciliId;
   final ValueChanged<String> onSec;
+  final VoidCallback onAna;
   final VoidCallback onEkle;
+
+  /// Okunmamış DM + bekleyen arkadaşlık isteği sayısı.
+  final int anaRozet;
 
   const SunucuRayi({
     super.key,
     required this.sunucular,
     required this.seciliId,
     required this.onSec,
+    required this.onAna,
     required this.onEkle,
+    this.anaRozet = 0,
   });
 
   @override
@@ -31,6 +39,28 @@ class SunucuRayi extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.symmetric(vertical: 12),
         children: [
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              _RaySimgesi(
+                ipucu: 'Arkadaşlar ve özel mesajlar',
+                secili: seciliId == null,
+                onTap: onAna,
+                renk: Renk.vurgu,
+                child: const Icon(Icons.shield_moon, color: Colors.white),
+              ),
+              if (anaRozet > 0)
+                Positioned(
+                  right: 8,
+                  bottom: 2,
+                  child: IgnorePointer(child: Rozet(sayi: anaRozet)),
+                ),
+            ],
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 22, vertical: 6),
+            child: Divider(thickness: 2),
+          ),
           for (final s in sunucular)
             _RaySimgesi(
               ipucu: s.ad,
@@ -119,7 +149,9 @@ class _RaySimgesiState extends State<_RaySimgesi> {
                   height: 48,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: widget.secili ? widget.renk : widget.renk.withValues(alpha: aktif ? 0.85 : 0.55),
+                    color: widget.secili
+                        ? widget.renk
+                        : widget.renk.withValues(alpha: aktif ? 0.85 : 0.55),
                     borderRadius: BorderRadius.circular(aktif ? 16 : 24),
                   ),
                   child: widget.child,
@@ -146,6 +178,9 @@ class KanalPaneli extends StatelessWidget {
   final Profil profil;
   final ValueChanged<String> onKanalSec;
 
+  /// Okunmamış mesajı olan kanalların kimlikleri.
+  final Set<String> okunmamis;
+
   const KanalPaneli({
     super.key,
     required this.sunucu,
@@ -153,6 +188,7 @@ class KanalPaneli extends StatelessWidget {
     required this.seciliKanalId,
     required this.profil,
     required this.onKanalSec,
+    this.okunmamis = const {},
   });
 
   bool get _sahip => sunucu.sahip == VeriServisi.ornek.uid;
@@ -168,7 +204,10 @@ class KanalPaneli extends StatelessWidget {
     );
     if (ad == null || !context.mounted) return;
     final sira = kanallar.isEmpty ? 0 : kanallar.last.sira + 1;
-    await dene(context, () => VeriServisi.ornek.kanalOlustur(sunucu.id, ad, sira));
+    await dene(
+      context,
+      () => VeriServisi.ornek.kanalOlustur(sunucu.id, ad, sira),
+    );
   }
 
   Future<void> _eylem(BuildContext context, _SunucuEylemi e) async {
@@ -203,7 +242,8 @@ class KanalPaneli extends StatelessWidget {
         if (await onayla(
               context,
               baslik: '${sunucu.ad} sunucusunu sil',
-              metin: 'Sunucu tüm kanallarıyla birlikte herkes için silinir. '
+              metin:
+                  'Sunucu tüm kanallarıyla birlikte herkes için silinir. '
                   'Bu işlem geri alınamaz.',
               eylem: 'Sunucuyu sil',
             ) &&
@@ -341,6 +381,7 @@ class KanalPaneli extends StatelessWidget {
                   _KanalSatiri(
                     kanal: k,
                     secili: k.id == seciliKanalId,
+                    okunmamis: okunmamis.contains(k.id),
                     onTap: () => onKanalSec(k.id),
                     onUzunBas: () => _kanalMenusu(context, k),
                   ),
@@ -357,51 +398,75 @@ class KanalPaneli extends StatelessWidget {
 class _KanalSatiri extends StatelessWidget {
   final Kanal kanal;
   final bool secili;
+  final bool okunmamis;
   final VoidCallback onTap;
   final VoidCallback onUzunBas;
 
   const _KanalSatiri({
     required this.kanal,
     required this.secili,
+    required this.okunmamis,
     required this.onTap,
     required this.onUzunBas,
   });
 
   @override
   Widget build(BuildContext context) {
+    final parlak = secili || okunmamis;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 1),
-      child: Material(
-        color: secili ? Renk.yuzey : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          hoverColor: Renk.yuzey.withValues(alpha: 0.6),
-          onTap: onTap,
-          onLongPress: onUzunBas,
-          onSecondaryTap: onUzunBas,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.tag,
-                  size: 20,
-                  color: secili ? Renk.yazi : Renk.soluk,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    kanal.ad,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: secili ? Renk.yazi : Renk.soluk,
-                      fontWeight: secili ? FontWeight.w600 : FontWeight.w500,
-                    ),
+      child: Stack(
+        alignment: Alignment.centerLeft,
+        clipBehavior: Clip.none,
+        children: [
+          _satir(parlak),
+          // Okunmamış kanalın solunda Discord'daki gibi küçük beyaz çentik.
+          if (okunmamis && !secili)
+            Positioned(
+              left: -8,
+              child: Container(
+                width: 4,
+                height: 8,
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.horizontal(
+                    right: Radius.circular(4),
                   ),
                 ),
-              ],
+              ),
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _satir(bool parlak) {
+    return Material(
+      color: secili ? Renk.yuzey : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        hoverColor: Renk.yuzey.withValues(alpha: 0.6),
+        onTap: onTap,
+        onLongPress: onUzunBas,
+        onSecondaryTap: onUzunBas,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          child: Row(
+            children: [
+              Icon(Icons.tag, size: 20, color: parlak ? Renk.yazi : Renk.soluk),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  kanal.ad,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: parlak ? Renk.yazi : Renk.soluk,
+                    fontWeight: parlak ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -466,30 +531,31 @@ class KullaniciCubugu extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: Row(
         children: [
-          Stack(
-            children: [
-              Avatar(uid: profil.uid, ad: profil.ad, boyut: 36),
-              Positioned(
-                right: 0,
-                bottom: 0,
-                child: Container(
-                  width: 12,
-                  height: 12,
-                  decoration: BoxDecoration(
-                    color: Renk.cevrim,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Renk.panel, width: 2),
-                  ),
-                ),
-              ),
-            ],
+          Avatar(
+            uid: profil.uid,
+            ad: profil.ad,
+            boyut: 36,
+            cevrimici: true,
+            kenar: Renk.zemin,
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(
-              profil.ad,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w600),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  profil.ad,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                if (profil.etiket != null)
+                  Text(
+                    '@${profil.etiket}',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Renk.soluk, fontSize: 12),
+                  ),
+              ],
             ),
           ),
           IconButton(
@@ -510,117 +576,97 @@ class KullaniciCubugu extends StatelessWidget {
 
 class UyePaneli extends StatelessWidget {
   final Sunucu sunucu;
-  final Map<String, Profil> profiller;
+  final ProfilDeposu profiller;
+  final ValueChanged<Profil> onKisi;
 
-  const UyePaneli({super.key, required this.sunucu, required this.profiller});
-
-  @override
-  Widget build(BuildContext context) {
-    final uyeler = sunucu.uyeler.map((u) => profiller[u]).whereType<Profil>().toList()
-      ..sort((a, b) {
-        if (a.uid == sunucu.sahip) return -1;
-        if (b.uid == sunucu.sahip) return 1;
-        return a.ad.toLowerCase().compareTo(b.ad.toLowerCase());
-      });
-    return ColoredBox(
-      color: Renk.panel,
-      child: ListView(
-        padding: const EdgeInsets.all(12),
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
-            child: Text(
-              'ÜYELER — ${sunucu.uyeler.length}',
-              style: const TextStyle(
-                color: Renk.soluk,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
-              ),
-            ),
-          ),
-          for (final p in uyeler)
-            ListTile(
-              dense: true,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
-              ),
-              leading: Avatar(uid: p.uid, ad: p.ad, boyut: 34),
-              title: Text(
-                p.ad,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: avatarRengi(p.uid),
-                  fontWeight: FontWeight.w600,
-                  fontSize: 14,
-                ),
-              ),
-              trailing: p.uid == sunucu.sahip
-                  ? const Tooltip(
-                      message: 'Sunucu sahibi',
-                      child: Icon(
-                        Icons.workspace_premium,
-                        color: Color(0xFFFFC83D),
-                        size: 18,
-                      ),
-                    )
-                  : null,
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Hiç sunucu yokken
-// ---------------------------------------------------------------------------
-
-class HosGeldin extends StatelessWidget {
-  final Profil profil;
-  final VoidCallback onEkle;
-
-  const HosGeldin({super.key, required this.profil, required this.onEkle});
+  const UyePaneli({
+    super.key,
+    required this.sunucu,
+    required this.profiller,
+    required this.onKisi,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
-          child: Column(
+    return ListenableBuilder(
+      listenable: profiller,
+      builder: (context, _) {
+        final uyeler =
+            sunucu.uyeler.map((u) => profiller[u]).whereType<Profil>().toList()
+              ..sort((a, b) {
+                if (a.uid == sunucu.sahip) return -1;
+                if (b.uid == sunucu.sahip) return 1;
+                return a.ad.toLowerCase().compareTo(b.ad.toLowerCase());
+              });
+        final cevrimici = uyeler.where((p) => p.cevrimici).toList();
+        final cevrimdisi = uyeler.where((p) => !p.cevrimici).toList();
+        return ColoredBox(
+          color: Renk.panel,
+          child: ListView(
+            padding: const EdgeInsets.all(12),
             children: [
-              const Icon(Icons.groups_2, size: 72, color: Renk.vurguAcik),
-              const SizedBox(height: 16),
-              Text(
-                'Hoş geldin, ${profil.ad}!',
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Henüz bir sunucuda değilsin. Kendi loncanı kur ya da '
-                'bir arkadaşının davet koduyla katıl.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Renk.soluk, height: 1.4),
-              ),
-              const SizedBox(height: 24),
-              FilledButton.icon(
-                onPressed: onEkle,
-                icon: const Icon(Icons.add),
-                label: const Text('Sunucu oluştur ya da katıl'),
-              ),
-              const SizedBox(height: 16),
-              TextButton.icon(
-                onPressed: () => VeriServisi.ornek.cikisYap(),
-                icon: const Icon(Icons.logout, size: 18),
-                label: const Text('Çıkış yap'),
-              ),
+              if (cevrimici.isNotEmpty) ...[
+                _bolum('ÇEVRİMİÇİ — ${cevrimici.length}'),
+                for (final p in cevrimici) _uye(p),
+              ],
+              if (cevrimdisi.isNotEmpty) ...[
+                _bolum('ÇEVRİMDIŞI — ${cevrimdisi.length}'),
+                for (final p in cevrimdisi) _uye(p),
+              ],
             ],
           ),
+        );
+      },
+    );
+  }
+
+  Widget _bolum(String metin) => Padding(
+    padding: const EdgeInsets.fromLTRB(8, 10, 8, 6),
+    child: Text(
+      metin,
+      style: const TextStyle(
+        color: Renk.soluk,
+        fontSize: 12,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 0.5,
+      ),
+    ),
+  );
+
+  Widget _uye(Profil p) {
+    return Opacity(
+      opacity: p.cevrimici ? 1 : 0.5,
+      child: ListTile(
+        dense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        hoverColor: Renk.yuzey.withValues(alpha: 0.6),
+        onTap: () => onKisi(p),
+        leading: Avatar(
+          uid: p.uid,
+          ad: p.ad,
+          boyut: 34,
+          cevrimici: p.cevrimici,
         ),
+        title: Text(
+          p.ad,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: avatarRengi(p.uid),
+            fontWeight: FontWeight.w600,
+            fontSize: 14,
+          ),
+        ),
+        trailing: p.uid == sunucu.sahip
+            ? const Tooltip(
+                message: 'Sunucu sahibi',
+                child: Icon(
+                  Icons.workspace_premium,
+                  color: Color(0xFFFFC83D),
+                  size: 18,
+                ),
+              )
+            : null,
       ),
     );
   }

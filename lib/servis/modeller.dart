@@ -2,14 +2,40 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 typedef Belge = DocumentSnapshot<Map<String, dynamic>>;
 
+DateTime? _zaman(Object? v) => (v as Timestamp?)?.toDate();
+
+/// Son nabızdan bu yana bu süre geçmediyse kullanıcı çevrimiçi sayılır.
+const cevrimiciEsigi = Duration(minutes: 3);
+
 class Profil {
   final String uid;
   final String ad;
 
-  const Profil({required this.uid, required this.ad});
+  /// Benzersiz kullanıcı adı (@etiket). Eski hesaplarda boş olabilir.
+  final String? etiket;
+  final DateTime? sonGorulme;
 
-  factory Profil.belgeden(Belge b) =>
-      Profil(uid: b.id, ad: (b.data()?['ad'] as String?) ?? 'Bilinmeyen');
+  const Profil({
+    required this.uid,
+    required this.ad,
+    this.etiket,
+    this.sonGorulme,
+  });
+
+  factory Profil.belgeden(Belge b) {
+    final v = b.data() ?? const {};
+    return Profil(
+      uid: b.id,
+      ad: (v['ad'] as String?) ?? 'Bilinmeyen',
+      etiket: v['etiket'] as String?,
+      sonGorulme: _zaman(v['sonGorulme']),
+    );
+  }
+
+  bool get cevrimici {
+    final s = sonGorulme;
+    return s != null && DateTime.now().difference(s) < cevrimiciEsigi;
+  }
 }
 
 class Sunucu {
@@ -43,7 +69,10 @@ class Sunucu {
     final kelimeler = ad.trim().split(RegExp(r'\s+'));
     return kelimeler
         .take(2)
-        .map((k) => k.isEmpty ? '' : k.characters.first.toUpperCase())
+        .map(
+          (k) =>
+              k.isEmpty ? '' : String.fromCharCode(k.runes.first).toUpperCase(),
+        )
         .join();
   }
 }
@@ -53,11 +82,24 @@ class Kanal {
   final String ad;
   final int sira;
 
-  const Kanal({required this.id, required this.ad, required this.sira});
+  /// Kanala yazılan son mesajın zamanı (okunmamış göstergesi için).
+  final DateTime? sonMesaj;
+
+  const Kanal({
+    required this.id,
+    required this.ad,
+    required this.sira,
+    this.sonMesaj,
+  });
 
   factory Kanal.belgeden(Belge b) {
     final v = b.data()!;
-    return Kanal(id: b.id, ad: v['ad'] as String, sira: v['sira'] as int);
+    return Kanal(
+      id: b.id,
+      ad: v['ad'] as String,
+      sira: v['sira'] as int,
+      sonMesaj: _zaman(v['sonMesaj']),
+    );
   }
 }
 
@@ -84,11 +126,79 @@ class Mesaj {
       yazar: v['yazar'] as String,
       yazarAd: v['yazarAd'] as String,
       metin: v['metin'] as String,
-      zaman: (v['zaman'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      zaman: _zaman(v['zaman']) ?? DateTime.now(),
     );
   }
 }
 
-extension on String {
-  Iterable<String> get characters => runes.map(String.fromCharCode);
+/// İki kişi arasındaki belgelerin ortak kimliği: küçük uid önce.
+String ciftKimligi(String a, String b) =>
+    a.compareTo(b) < 0 ? '${a}_$b' : '${b}_$a';
+
+class Arkadaslik {
+  final String id;
+  final String diger;
+  final String gonderen;
+  final bool kabul;
+
+  const Arkadaslik({
+    required this.id,
+    required this.diger,
+    required this.gonderen,
+    required this.kabul,
+  });
+
+  factory Arkadaslik.belgeden(Belge b, String ben) {
+    final v = b.data()!;
+    final uyeler = List<String>.from(v['uyeler'] as List);
+    return Arkadaslik(
+      id: b.id,
+      diger: uyeler.firstWhere((u) => u != ben, orElse: () => ben),
+      gonderen: v['gonderen'] as String,
+      kabul: v['durum'] == 'kabul',
+    );
+  }
+
+  /// Bana gelen, henüz yanıtlamadığım istek.
+  bool gelenIstek(String ben) => !kabul && gonderen != ben;
+}
+
+class Dm {
+  final String id;
+  final String diger;
+  final String? sonMesaj;
+  final DateTime? sonZaman;
+  final Map<String, DateTime> okundu;
+
+  const Dm({
+    required this.id,
+    required this.diger,
+    this.sonMesaj,
+    this.sonZaman,
+    this.okundu = const {},
+  });
+
+  factory Dm.belgeden(Belge b, String ben) {
+    final v = b.data()!;
+    final uyeler = List<String>.from(v['uyeler'] as List);
+    final okundu = <String, DateTime>{};
+    (v['okundu'] as Map<String, dynamic>? ?? const {}).forEach((k, z) {
+      final t = _zaman(z);
+      if (t != null) okundu[k] = t;
+    });
+    return Dm(
+      id: b.id,
+      diger: uyeler.firstWhere((u) => u != ben, orElse: () => ben),
+      sonMesaj: v['sonMesaj'] as String?,
+      sonZaman: _zaman(v['sonZaman']),
+      okundu: okundu,
+    );
+  }
+
+  bool okunmamis(String ben) {
+    final son = sonZaman;
+    if (son == null) return false;
+    final okuma = okundu[ben];
+    return okuma == null || son.isAfter(okuma);
+  }
 }

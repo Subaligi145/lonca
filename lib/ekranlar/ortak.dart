@@ -9,12 +9,23 @@ class Avatar extends StatelessWidget {
   final String ad;
   final double boyut;
 
-  const Avatar({super.key, required this.uid, required this.ad, this.boyut = 40});
+  /// Verilirse sağ altta çevrimiçi/çevrimdışı noktası çizilir.
+  final bool? cevrimici;
+  final Color kenar;
+
+  const Avatar({
+    super.key,
+    required this.uid,
+    required this.ad,
+    this.boyut = 40,
+    this.cevrimici,
+    this.kenar = Renk.panel,
+  });
 
   @override
   Widget build(BuildContext context) {
     final harf = ad.isEmpty ? '?' : String.fromCharCode(ad.runes.first);
-    return CircleAvatar(
+    final daire = CircleAvatar(
       radius: boyut / 2,
       backgroundColor: avatarRengi(uid),
       child: Text(
@@ -23,6 +34,63 @@ class Avatar extends StatelessWidget {
           color: Colors.white,
           fontWeight: FontWeight.w700,
           fontSize: boyut * 0.42,
+        ),
+      ),
+    );
+    final durum = cevrimici;
+    if (durum == null) return daire;
+    final nokta = (boyut * 0.32).clamp(10.0, 18.0);
+    return SizedBox(
+      width: boyut,
+      height: boyut,
+      child: Stack(
+        children: [
+          daire,
+          Positioned(
+            right: -1,
+            bottom: -1,
+            child: Tooltip(
+              message: durum ? 'Çevrimiçi' : 'Çevrimdışı',
+              child: Container(
+                width: nokta,
+                height: nokta,
+                decoration: BoxDecoration(
+                  color: durum ? Renk.cevrim : Renk.soluk,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: kenar, width: 2.5),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Okunmamış sayısı rozeti (Discord'daki kırmızı yuvarlak).
+class Rozet extends StatelessWidget {
+  final int sayi;
+
+  const Rozet({super.key, required this.sayi});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(minWidth: 18),
+      height: 18,
+      padding: const EdgeInsets.symmetric(horizontal: 5),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: Renk.tehlike,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Text(
+        sayi > 99 ? '99+' : '$sayi',
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 11,
+          fontWeight: FontWeight.w800,
         ),
       ),
     );
