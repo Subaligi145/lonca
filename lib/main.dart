@@ -10,9 +10,8 @@ import 'ekranlar/giris_ekrani.dart';
 import 'firebase_options.dart';
 import 'tema.dart';
 
-/// Gerçek Firebase projesi açılana kadar varsayılan olarak yerel emülatöre
-/// bağlanır. Gerçek projeye geçince `--dart-define=EMULATOR=false` ya da
-/// varsayılanı değiştirmek yeterli.
+/// Varsayılan olarak yerel emülatöre bağlanır. Gerçek projeye (yayın)
+/// `--dart-define=EMULATOR=false` ile derlenir.
 const _emulator = bool.fromEnvironment('EMULATOR', defaultValue: true);
 const _emulatorAdresi = String.fromEnvironment(
   'EMULATOR_HOST',
@@ -21,7 +20,11 @@ const _emulatorAdresi = String.fromEnvironment(
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  await Firebase.initializeApp(
+    options: _emulator
+        ? DefaultFirebaseOptions.emulator
+        : DefaultFirebaseOptions.gercek,
+  );
   if (_emulator) {
     await FirebaseAuth.instance.useAuthEmulator(_emulatorAdresi, 9099);
     // Web'de kayıtlı oturum, emülatöre yönlenmeden önce gerçek Google

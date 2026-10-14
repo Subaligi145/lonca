@@ -2,6 +2,8 @@
 
 Discord benzeri topluluk ve oyun sohbet uygulaması (Flutter + Firebase).
 
+Canlı (web): https://lonca-sohbet.web.app
+
 ## Şu an çalışanlar
 - E-posta/şifre ile kayıt, giriş, şifre sıfırlama; görünen ad değiştirme
 - Sunucu oluşturma, 8 haneli davet koduyla katılma, ayrılma, silme
@@ -25,7 +27,7 @@ Discord benzeri topluluk ve oyun sohbet uygulaması (Flutter + Firebase).
 - Firestore güvenlik kuralları + 141 emülatör testi (`tool/kural_testi.py`)
 
 ## Çalıştırma
-Şimdilik gerçek Firebase projesi yok; uygulama yerel emülatöre (`demo-lonca`) bağlanır.
+Geliştirirken uygulama varsayılan olarak yerel emülatöre (`demo-lonca`) bağlanır.
 
     ./baslat.sh                      # emülatör + Chrome
     python tool/kural_testi.py       # emülatör açıkken kural testleri
@@ -34,8 +36,17 @@ Discord benzeri topluluk ve oyun sohbet uygulaması (Flutter + Firebase).
 Not: Emülatör modunda web'de oturum bilinçli olarak saklanmaz, sayfayı
 yenileyince yeniden giriş gerekir (bkz. lib/main.dart). Gerçek projede oturum kalır.
 
+## Yayınlama
+Gerçek proje `lonca-sohbet` (`.firebaserc` içinde `canli` takma adı):
+
+    firebase deploy --only firestore:rules --project canli
+    flutter build web --release --dart-define=EMULATOR=false
+    firebase deploy --only hosting --project canli
+
+Kuralları değiştirince önce emülatörde `tool/kural_testi.py` çalıştır.
+
 ## Yol haritası
-1. Gerçek Firebase projesi + Hosting (web) yayını
-2. Sesli kanallar (WebRTC; LiveKit gibi bir SFU sunucusu gerekir)
-3. Görsel/dosya paylaşımı, emoji tepkileri, bildirimler (FCM)
+1. Sesli kanallar (WebRTC; LiveKit gibi bir SFU sunucusu gerekir)
+2. Görsel/dosya paylaşımı, emoji tepkileri, bildirimler (FCM)
+3. Android sürümü (gerçek projeye Android uygulaması kaydı)
 4. Özel roller (ad/renk/izin seçilebilen), süreli susturma, denetim kaydı

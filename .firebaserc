@@ -1,5 +1,6 @@
 {
   "projects": {
-    "default": "demo-lonca"
+    "default": "demo-lonca",
+    "canli": "lonca-sohbet"
   }
 }
