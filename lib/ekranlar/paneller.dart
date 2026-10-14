@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../servis/modeller.dart';
 import '../servis/veri_servisi.dart';
 import '../tema.dart';
+import 'moderasyon.dart';
 import 'ortak.dart';
 
 // ---------------------------------------------------------------------------
@@ -178,7 +179,15 @@ class _RaySimgesiState extends State<_RaySimgesi> {
 // Kanal listesi + alttaki kullanıcı çubuğu
 // ---------------------------------------------------------------------------
 
-enum _SunucuEylemi { davet, kanalEkle, adDegistir, ayril, sil }
+enum _SunucuEylemi {
+  davet,
+  kanalEkle,
+  adDegistir,
+  sikayetler,
+  yasaklar,
+  ayril,
+  sil,
+}
 
 class KanalPaneli extends StatelessWidget {
   final Sunucu sunucu;
@@ -190,6 +199,10 @@ class KanalPaneli extends StatelessWidget {
   /// Okunmamış mesajı olan kanalların kimlikleri.
   final Set<String> okunmamis;
 
+  /// Açık şikâyet sayısı (yalnızca moderatör+ için dolu).
+  final int sikayetSayisi;
+  final ProfilDeposu profiller;
+
   const KanalPaneli({
     super.key,
     required this.sunucu,
@@ -197,10 +210,13 @@ class KanalPaneli extends StatelessWidget {
     required this.seciliKanalId,
     required this.profil,
     required this.onKanalSec,
+    required this.profiller,
     this.okunmamis = const {},
+    this.sikayetSayisi = 0,
   });
 
-  bool get _sahip => sunucu.sahip == VeriServisi.ornek.uid;
+  Rol get _rol => sunucu.rol(VeriServisi.ornek.uid);
+  bool get _yonetici => _rol >= Rol.yonetici;
 
   Future<void> _kanalEkle(BuildContext context) async {
     final ad = await metinSor(
@@ -237,6 +253,15 @@ class KanalPaneli extends StatelessWidget {
         if (ad != null && context.mounted) {
           await dene(context, () => servis.sunucuAdiDegistir(sunucu.id, ad));
         }
+      case _SunucuEylemi.sikayetler:
+        await sikayetleriGoster(
+          context,
+          sunucu: sunucu,
+          kanallar: kanallar,
+          profiller: profiller,
+        );
+      case _SunucuEylemi.yasaklar:
+        await yasaklilariGoster(context, sunucu: sunucu, profiller: profiller);
       case _SunucuEylemi.ayril:
         if (await onayla(
               context,
@@ -263,7 +288,7 @@ class KanalPaneli extends StatelessWidget {
   }
 
   Future<void> _kanalMenusu(BuildContext context, Kanal k) async {
-    if (!_sahip) return;
+    if (!_yonetici) return;
     if (await onayla(
           context,
           baslik: '#${k.ad} kanalını sil',
@@ -297,7 +322,7 @@ class KanalPaneli extends StatelessWidget {
                     title: Text('Arkadaş davet et'),
                   ),
                 ),
-                if (_sahip) ...[
+                if (_yonetici) ...[
                   const PopupMenuItem(
                     value: _SunucuEylemi.kanalEkle,
                     child: ListTile(
@@ -312,6 +337,27 @@ class KanalPaneli extends StatelessWidget {
                       title: Text('Sunucu adını değiştir'),
                     ),
                   ),
+                ],
+                if (_rol >= Rol.moderator) ...[
+                  PopupMenuItem(
+                    value: _SunucuEylemi.sikayetler,
+                    child: ListTile(
+                      leading: const Icon(Icons.flag_outlined),
+                      title: const Text('Şikâyetler'),
+                      trailing: sikayetSayisi > 0
+                          ? Rozet(sayi: sikayetSayisi)
+                          : null,
+                    ),
+                  ),
+                  const PopupMenuItem(
+                    value: _SunucuEylemi.yasaklar,
+                    child: ListTile(
+                      leading: Icon(Icons.gpp_bad_outlined),
+                      title: Text('Yasaklı üyeler'),
+                    ),
+                  ),
+                ],
+                if (_rol == Rol.sahip)
                   const PopupMenuItem(
                     value: _SunucuEylemi.sil,
                     child: ListTile(
@@ -321,8 +367,8 @@ class KanalPaneli extends StatelessWidget {
                         style: TextStyle(color: Renk.tehlike),
                       ),
                     ),
-                  ),
-                ] else
+                  )
+                else
                   const PopupMenuItem(
                     value: _SunucuEylemi.ayril,
                     child: ListTile(
@@ -348,6 +394,10 @@ class KanalPaneli extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (sikayetSayisi > 0) ...[
+                      Rozet(sayi: sikayetSayisi),
+                      const SizedBox(width: 4),
+                    ],
                     const Icon(Icons.expand_more, color: Renk.soluk),
                   ],
                 ),
@@ -374,7 +424,7 @@ class KanalPaneli extends StatelessWidget {
                           ),
                         ),
                       ),
-                      if (_sahip)
+                      if (_yonetici)
                         IconButton(
                           tooltip: 'Kanal oluştur',
                           visualDensity: VisualDensity.compact,
@@ -603,8 +653,9 @@ class UyePaneli extends StatelessWidget {
         final uyeler =
             sunucu.uyeler.map((u) => profiller[u]).whereType<Profil>().toList()
               ..sort((a, b) {
-                if (a.uid == sunucu.sahip) return -1;
-                if (b.uid == sunucu.sahip) return 1;
+                // Önce rütbe (sahip, yönetici, moderatör), sonra ad.
+                final r = sunucu.rol(b.uid).index - sunucu.rol(a.uid).index;
+                if (r != 0) return r;
                 return a.ad.toLowerCase().compareTo(b.ad.toLowerCase());
               });
         final cevrimici = uyeler.where((p) => p.cevrimici).toList();
@@ -666,16 +717,9 @@ class UyePaneli extends StatelessWidget {
             fontSize: 14,
           ),
         ),
-        trailing: p.uid == sunucu.sahip
-            ? const Tooltip(
-                message: 'Sunucu sahibi',
-                child: Icon(
-                  Icons.workspace_premium,
-                  color: Color(0xFFFFC83D),
-                  size: 18,
-                ),
-              )
-            : null,
+        trailing: sunucu.rol(p.uid) == Rol.uye
+            ? null
+            : RolRozeti(rol: sunucu.rol(p.uid)),
       ),
     );
   }

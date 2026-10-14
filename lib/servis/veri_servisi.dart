@@ -192,6 +192,9 @@ class VeriServisi {
     } on FirebaseException catch (e) {
       // Zaten üyeyse kural reddeder; sunucu okunabiliyorsa sorun yok.
       if (e.code != 'permission-denied') rethrow;
+      if ((await _yasaklar(sid).doc(uid).get()).exists) {
+        throw const LoncaHatasi('Bu sunucudan yasaklandın.');
+      }
       final b = await _sunucular.doc(sid).get();
       if (!b.exists) throw const LoncaHatasi('Sunucu artık yok.');
     }
@@ -201,21 +204,130 @@ class VeriServisi {
   Future<void> sunucuAdiDegistir(String sid, String ad) =>
       _sunucular.doc(sid).update({'ad': ad});
 
+  /// Ayrılırken varsa rolüm de silinir (kurallar bunu ister).
   Future<void> sunucudanAyril(String sid) => _sunucular.doc(sid).update({
     'uyeler': FieldValue.arrayRemove([uid]),
+    FieldPath(['roller', uid]): FieldValue.delete(),
   });
 
-  /// Sahibin sunucuyu silmesi: kanallar, davet ve sunucu belgesi gider.
+  /// Sahibin sunucuyu silmesi: kanallar, yasaklar, şikâyetler, davet ve
+  /// sunucu belgesi gider.
   Future<void> sunucuSil(Sunucu s) async {
-    final kanallar = await _kanallar(s.id).get();
+    final alt = await Future.wait([
+      _kanallar(s.id).get(),
+      _yasaklar(s.id).get(),
+      _sikayetler(s.id).get(),
+    ]);
     final batch = _db.batch();
-    for (final k in kanallar.docs) {
-      batch.delete(k.reference);
+    for (final b in alt.expand((q) => q.docs)) {
+      batch.delete(b.reference);
     }
     batch
       ..delete(_db.collection('davetler').doc(s.davetKodu))
       ..delete(_sunucular.doc(s.id));
     await batch.commit();
+  }
+
+  // ---------- Roller ve moderasyon ----------
+
+  CollectionReference<Map<String, dynamic>> _yasaklar(String sid) =>
+      _sunucular.doc(sid).collection('yasaklar');
+
+  CollectionReference<Map<String, dynamic>> _sikayetler(String sid) =>
+      _sunucular.doc(sid).collection('sikayetler');
+
+  /// Yalnızca sahip; [Rol.uye] rolü kaldırır.
+  Future<void> rolVer(String sid, String hedef, Rol rol) =>
+      _sunucular.doc(sid).update({
+        FieldPath(['roller', hedef]): switch (rol) {
+          Rol.yonetici || Rol.moderator => rol.name,
+          Rol.uye || Rol.sahip => FieldValue.delete(),
+        },
+      });
+
+  Map<Object, Object> _atmaVerisi(String hedef) => {
+    'uyeler': FieldValue.arrayRemove([hedef]),
+    FieldPath(['roller', hedef]): FieldValue.delete(),
+    'sonAtilan': hedef,
+  };
+
+  /// Moderatör+: kendinden düşük rütbeli üyeyi çıkarır (davetle dönebilir).
+  Future<void> uyeAt(String sid, String hedef) =>
+      _sunucular.doc(sid).update(_atmaVerisi(hedef));
+
+  /// Yönetici+: yasaklar ve üyeyse aynı batch'te atar.
+  Future<void> yasakla(Sunucu s, String hedef) {
+    final batch = _db.batch()
+      ..set(_yasaklar(s.id).doc(hedef), {
+        'yasaklayan': uid,
+        'zaman': FieldValue.serverTimestamp(),
+      });
+    if (s.uyeler.contains(hedef)) {
+      batch.update(_sunucular.doc(s.id), _atmaVerisi(hedef));
+    }
+    return batch.commit();
+  }
+
+  Future<void> yasagiKaldir(String sid, String hedef) =>
+      _yasaklar(sid).doc(hedef).delete();
+
+  /// Moderatör+ görebilir.
+  Stream<List<Yasak>> yasaklilar(String sid) =>
+      _yasaklar(sid)
+          .snapshots()
+          .map((s) => s.docs.map(Yasak.belgeden).toList());
+
+  /// Kanal mesajını moderatörlere şikâyet eder. Aynı mesaj bir kez
+  /// şikâyet edilebilir (belge kimliği sabit, kurallar üzerine yazdırmaz).
+  Future<void> sikayetEt(String sid, String kid, Mesaj m, String sebep) async {
+    try {
+      await _sikayetler(sid).doc('${kid}_${m.id}_$uid').set({
+        'sikayetEden': uid,
+        'kanal': kid,
+        'mesaj': m.id,
+        'hedef': m.yazar,
+        'metin': m.metin,
+        'sebep': sebep,
+        'zaman': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied') {
+        throw const LoncaHatasi(
+          'Şikâyet gönderilemedi: bu mesajı zaten şikâyet etmiş olabilirsin.',
+        );
+      }
+      rethrow;
+    }
+  }
+
+  /// Moderatör+ görebilir; en yeni önce.
+  Stream<List<Sikayet>> sikayetler(String sid) =>
+      _sikayetler(sid)
+          .orderBy('zaman', descending: true)
+          .snapshots()
+          .map((s) => s.docs.map(Sikayet.belgeden).toList());
+
+  /// Şikâyeti kapatır; [mesajiSil] ise şikâyet edilen mesaj da silinir.
+  Future<void> sikayetKapat(
+    Sunucu s,
+    Sikayet k, {
+    bool mesajiSil = false,
+  }) async {
+    final sikayet = _sikayetler(s.id).doc(k.id);
+    if (mesajiSil) {
+      try {
+        await (_db.batch()
+              ..delete(sikayet)
+              ..delete(_mesajlar(s.id, k.kanal).doc(k.mesaj)))
+            .commit();
+        return;
+      } on FirebaseException catch (e) {
+        // Mesaj zaten silinmişse kurallar olmayan belgeyi silmeye izin
+        // vermez; o durumda yalnızca şikâyeti kapat.
+        if (e.code != 'permission-denied') rethrow;
+      }
+    }
+    await sikayet.delete();
   }
 
   // ---------- Kanallar ----------

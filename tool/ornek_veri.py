@@ -5,9 +5,10 @@ Test hesapları (yalnızca yerel emülatör, şifre hepsinde aynı):
   oyuncu1@lonca.test  -> Hasan  (@hasan)   <- bununla giriş yap
   oyuncu2@lonca.test  -> Zeynep (@zeynep)  arkadaş, okunmamış DM atmış
   oyuncu3@lonca.test  -> Mert   (@mert)    bekleyen arkadaşlık isteği
-  oyuncu4@lonca.test  -> Ece    (@ece)     sunucu üyesi, arkadaş değil
+  oyuncu4@lonca.test  -> Ece    (@ece)     "Gece Baskını" moderatörü, arkadaş değil
   oyuncu5@lonca.test  -> Troll  (@troll)   Hasan'ın engellediği sunucu üyesi
 "Kod Atölyesi" sunucusunda okunmamış mesaj var (raydaki beyaz nokta).
+"Gece Baskını"nda Zeynep yönetici; Troll'ün mesajı için açık bir şikâyet var.
 Şifre: lonca123
 """
 import json
@@ -78,6 +79,7 @@ def main():
 
     belge("sunucular/gece", {"ad": "Gece Baskını", "sahip": hasan, "davetKodu": "GECE2026",
                              "uyeler": [hasan, zeynep, ece, troll],
+                             "roller": {zeynep: "yonetici", ece: "moderator"},
                              "kanalSon": {"genel": zaman(29), "valorant": zaman(2)}})
     belge("davetler/GECE2026", {"sunucuId": "gece"})
     belge("sunucular/gece/kanallar/genel", {"ad": "genel", "sira": 0})
@@ -102,6 +104,10 @@ def main():
     ]):
         belge(f"sunucular/gece/kanallar/genel/mesajlar/m{i}",
               {"yazar": yazar, "yazarAd": ad, "metin": metin, "zaman": zaman(dk)})
+    belge(f"sunucular/gece/sikayetler/genel_m4_{zeynep}",
+          {"sikayetEden": zeynep, "kanal": "genel", "mesaj": "m4", "hedef": troll,
+           "metin": "hepiniz çok kötüsünüz", "sebep": "Sürekli hakaret ediyor",
+           "zaman": zaman(28)})
     belge("sunucular/gece/kanallar/valorant/mesajlar/m0",
           {"yazar": zeynep, "yazarAd": "Zeynep", "metin": "Rank atalım mı bu akşam?",
            "zaman": zaman(2)})

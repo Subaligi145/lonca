@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../servis/modeller.dart';
 import '../servis/veri_servisi.dart';
 import '../tema.dart';
 
@@ -80,19 +81,47 @@ class Rozet extends StatelessWidget {
       constraints: const BoxConstraints(minWidth: 18),
       height: 18,
       padding: const EdgeInsets.symmetric(horizontal: 5),
-      alignment: Alignment.center,
       decoration: BoxDecoration(
         color: Renk.tehlike,
         borderRadius: BorderRadius.circular(9),
       ),
-      child: Text(
-        sayi > 99 ? '99+' : '$sayi',
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 11,
-          fontWeight: FontWeight.w800,
+      // widthFactor: geniş alanda (ör. ListTile trailing) yayılmasın.
+      child: Center(
+        widthFactor: 1,
+        child: Text(
+          sayi > 99 ? '99+' : '$sayi',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 11,
+            fontWeight: FontWeight.w800,
+          ),
         ),
       ),
+    );
+  }
+}
+
+/// Üye adının yanındaki rol simgesi; sıradan üyede boş.
+class RolRozeti extends StatelessWidget {
+  final Rol rol;
+  final double boyut;
+
+  const RolRozeti({super.key, required this.rol, this.boyut = 18});
+
+  static (IconData, Color)? _gorunum(Rol rol) => switch (rol) {
+    Rol.sahip => (Icons.workspace_premium, const Color(0xFFFFC83D)),
+    Rol.yonetici => (Icons.shield, const Color(0xFF4FB3FF)),
+    Rol.moderator => (Icons.gavel, const Color(0xFFFF8A5C)),
+    Rol.uye => null,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final g = _gorunum(rol);
+    if (g == null) return const SizedBox.shrink();
+    return Tooltip(
+      message: rol.ad,
+      child: Icon(g.$1, color: g.$2, size: boyut),
     );
   }
 }

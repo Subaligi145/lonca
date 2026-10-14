@@ -6,7 +6,10 @@ rules_version = '2';
 //   kullanicilar/{uid}/engellenen/{hedef}    -> { zaman }   (yalnızca sahibi görür)
 //   kullaniciAdlari/{etiket}                 -> { uid }     (benzersiz kullanıcı adı)
 //   sunucular/{sid}                          -> { ad, sahip, davetKodu, uyeler[], olusturma,
-//                                                 kanalSon{kid: t}, sonKanal }
+//                                                 kanalSon{kid: t}, sonKanal,
+//                                                 roller{uid: 'yonetici'|'moderator'}, sonAtilan }
+//   sunucular/{sid}/yasaklar/{uid}           -> { yasaklayan, zaman }
+//   sunucular/{sid}/sikayetler/{kid_mid_uid} -> { sikayetEden, kanal, mesaj, hedef, metin, sebep, zaman }
 //   sunucular/{sid}/kanallar/{kid}           -> { ad, sira, olusturma }
 //   sunucular/{sid}/kanallar/{kid}/mesajlar  -> { yazar, yazarAd, metin, zaman }
 //   sunucular/{sid}/kanallar/{kid}/yazanlar/{uid} -> { zaman }   ("yazıyor..." göstergesi)
@@ -34,8 +37,23 @@ service cloud.firestore {
       return girisli() && request.auth.uid in sunucu(sid).uyeler;
     }
 
-    function sahipMi(sid) {
-      return girisli() && sunucu(sid).sahip == request.auth.uid;
+    // Rütbe: sahip 3, yönetici 2, moderatör 1, üye 0.
+    //   moderatör: mesaj siler, üye atar, şikâyetleri görür
+    //   yönetici:  + kanalları ve sunucu adını yönetir, yasaklar
+    //   sahip:     + rol verir, sunucuyu siler
+    function rutbe(veri, u) {
+      return u == veri.sahip ? 3
+        : (roller(veri).get(u, '') == 'yonetici' ? 2
+          : (roller(veri).get(u, '') == 'moderator' ? 1 : 0));
+    }
+
+    function roller(veri) {
+      return veri.get('roller', {});
+    }
+
+    function yetkili(veri, enAz) {
+      return girisli() && request.auth.uid in veri.uyeler
+        && rutbe(veri, request.auth.uid) >= enAz;
     }
 
     function gecerliAd(ad, enAz, enCok) {
@@ -167,56 +185,111 @@ service cloud.firestore {
         return veri.get('kanalSon', {});
       }
 
-      // Sahip: adı değiştirir; kanal silerken kanalSon'dan yalnızca anahtar siler.
-      // Davet koduyla katılma: kendini listenin sonuna ekler, doğru kodu yazar.
-      // Ayrılma: üye kendini listeden çıkarır (sahip ayrılamaz, sunucuyu siler).
-      // Mesaj: üye, var olan tek bir kanalın kanalSon zamanını sunucu saatine çeker
-      //   (sunucu simgesindeki okunmamış noktası için).
-      allow update: if girisli() && (
-        (resource.data.sahip == request.auth.uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ad', 'kanalSon'])
+      function degisen() {
+        return request.resource.data.diff(resource.data).affectedKeys();
+      }
+
+      // Bir kişinin rolü (varsa) haritadan silindi, başka rol değişmedi.
+      function rolKalkti(u) {
+        return roller(request.resource.data).diff(roller(resource.data)).affectedKeys().hasOnly([u])
+          && !(u in roller(request.resource.data));
+      }
+
+      // Yönetici+: adı değiştirir; kanal silerken kanalSon'dan yalnızca anahtar siler.
+      function yonetim() {
+        return yetkili(resource.data, 2)
+          && degisen().hasOnly(['ad', 'kanalSon'])
           && gecerliAd(request.resource.data.ad, 2, 40)
           && kanalSon(request.resource.data).diff(kanalSon(resource.data)).addedKeys().size() == 0
-          && kanalSon(request.resource.data).diff(kanalSon(resource.data)).changedKeys().size() == 0)
-        || (request.auth.uid in resource.data.uyeler
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kanalSon', 'sonKanal'])
+          && kanalSon(request.resource.data).diff(kanalSon(resource.data)).changedKeys().size() == 0;
+      }
+
+      // Mesaj: üye, var olan tek bir kanalın kanalSon zamanını sunucu saatine çeker
+      // (sunucu simgesindeki okunmamış noktası için).
+      function mesajZamani() {
+        return request.auth.uid in resource.data.uyeler
+          && degisen().hasOnly(['kanalSon', 'sonKanal'])
           && request.resource.data.sonKanal is string
           && kanalSon(request.resource.data).diff(kanalSon(resource.data)).affectedKeys()
                .hasOnly([request.resource.data.sonKanal])
           && kanalSon(request.resource.data)[request.resource.data.sonKanal] == request.time
-          && exists(/databases/$(database)/documents/sunucular/$(sid)/kanallar/$(request.resource.data.sonKanal)))
-        || (!(request.auth.uid in resource.data.uyeler)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uyeler', 'sonKod'])
+          && exists(/databases/$(database)/documents/sunucular/$(sid)/kanallar/$(request.resource.data.sonKanal));
+      }
+
+      // Davet koduyla katılma: kendini listenin sonuna ekler, doğru kodu yazar.
+      // Yasaklanan kişi katılamaz.
+      function katilma() {
+        return !(request.auth.uid in resource.data.uyeler)
+          && degisen().hasOnly(['uyeler', 'sonKod'])
           && request.resource.data.sonKod == resource.data.davetKodu
-          && request.resource.data.uyeler == resource.data.uyeler.concat([request.auth.uid]))
-        || (request.auth.uid in resource.data.uyeler
+          && request.resource.data.uyeler == resource.data.uyeler.concat([request.auth.uid])
+          && !exists(/databases/$(database)/documents/sunucular/$(sid)/yasaklar/$(request.auth.uid));
+      }
+
+      // Ayrılma: üye kendini listeden ve rolünden çıkarır (sahip ayrılamaz, sunucuyu siler).
+      function ayrilma() {
+        return request.auth.uid in resource.data.uyeler
           && resource.data.sahip != request.auth.uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uyeler'])
-          && request.resource.data.uyeler == resource.data.uyeler.removeAll([request.auth.uid]))
-      );
+          && degisen().hasOnly(['uyeler', 'roller'])
+          && request.resource.data.uyeler == resource.data.uyeler.removeAll([request.auth.uid])
+          && rolKalkti(request.auth.uid);
+      }
+
+      // Atma: moderatör+, kendinden düşük rütbeli bir üyeyi çıkarır. Atılan kişi
+      // sonAtilan alanına yazılır (kural kimin çıkarıldığını buradan bilir).
+      function atma() {
+        return degisen().hasOnly(['uyeler', 'roller', 'sonAtilan'])
+          && request.resource.data.get('sonAtilan', null) is string
+          && atilabilir(request.resource.data.sonAtilan);
+      }
+
+      function atilabilir(h) {
+        return h in resource.data.uyeler
+          && yetkili(resource.data, 1)
+          && rutbe(resource.data, h) < rutbe(resource.data, request.auth.uid)
+          && request.resource.data.uyeler == resource.data.uyeler.removeAll([h])
+          && rolKalkti(h);
+      }
+
+      // Rol verme: yalnızca sahip, tek seferde tek üyenin (kendisi hariç) rolünü
+      // değiştirir; haritada yalnızca geçerli rol adları bulunur.
+      function rolVerme() {
+        return resource.data.sahip == request.auth.uid
+          && degisen().hasOnly(['roller'])
+          && rolDegisimi(roller(request.resource.data).diff(roller(resource.data)).affectedKeys());
+      }
+
+      function rolDegisimi(d) {
+        return d.size() == 1
+          && d.hasOnly(resource.data.uyeler)
+          && !(resource.data.sahip in d)
+          && roller(request.resource.data).values().hasOnly(['yonetici', 'moderator']);
+      }
+
+      allow update: if girisli()
+        && (yonetim() || mesajZamani() || katilma() || ayrilma() || atma() || rolVerme());
 
       allow delete: if girisli() && resource.data.sahip == request.auth.uid;
 
       match /kanallar/{kid} {
         allow read: if uyeMi(sid);
-        allow create: if girisli()
-          && sunucuSonra(sid).sahip == request.auth.uid
+        allow create: if yetkili(sunucuSonra(sid), 2)
           && request.resource.data.keys().hasOnly(['ad', 'sira', 'olusturma'])
           && gecerliAd(request.resource.data.ad, 1, 32)
           && request.resource.data.sira is int;
-        // Sahip adı/sırayı değiştirir.
-        allow update: if sahipMi(sid)
+        // Yönetici+ adı/sırayı değiştirir.
+        allow update: if yetkili(sunucu(sid), 2)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ad', 'sira'])
           && gecerliAd(request.resource.data.ad, 1, 32)
           && request.resource.data.sira is int;
-        allow delete: if sahipMi(sid);
+        allow delete: if yetkili(sunucu(sid), 2);
 
         match /mesajlar/{mid} {
           allow read: if uyeMi(sid);
           allow create: if uyeMi(sid) && gecerliMesaj();
-          // Mesajı yazan ya da sunucu sahibi silebilir.
+          // Mesajı yazan ya da moderatör+ silebilir.
           allow delete: if girisli()
-            && (resource.data.yazar == request.auth.uid || sahipMi(sid));
+            && (resource.data.yazar == request.auth.uid || yetkili(sunucu(sid), 1));
           allow update: if false;
         }
 
@@ -225,6 +298,45 @@ service cloud.firestore {
           allow create, update: if uyeMi(sid) && gecerliYaziyor(yazan);
           allow delete: if girisli() && yazan == request.auth.uid;
         }
+      }
+
+      // Yasaklanan kişi aynı batch'te sunucudan atılır, davet koduyla dönemez.
+      // Kişi kendi yasağını görebilir ("yasaklandın" diyebilmek için).
+      match /yasaklar/{hedef} {
+        allow get: if girisli() && (hedef == request.auth.uid || yetkili(sunucu(sid), 1));
+        allow list: if yetkili(sunucu(sid), 1);
+        allow create: if yetkili(sunucu(sid), 2)
+          && rutbe(sunucu(sid), hedef) < rutbe(sunucu(sid), request.auth.uid)
+          && !(hedef in sunucuSonra(sid).uyeler)
+          && request.resource.data.keys().hasOnly(['yasaklayan', 'zaman'])
+          && request.resource.data.yasaklayan == request.auth.uid
+          && request.resource.data.zaman == request.time;
+        allow delete: if yetkili(sunucu(sid), 2);
+        allow update: if false;
+      }
+
+      // Mesaj şikâyetleri moderatörlere gider. Metin ve yazar gerçek mesajla
+      // eşleşmeli; kimlik "kanal_mesaj_şikâyetEden" olduğundan aynı kişi aynı
+      // mesajı bir kez şikâyet edebilir (üzerine yazmak güncelleme sayılır).
+      match /sikayetler/{id} {
+        function sikayetMesaji() {
+          return get(/databases/$(database)/documents/sunucular/$(sid)/kanallar/$(request.resource.data.kanal)/mesajlar/$(request.resource.data.mesaj)).data;
+        }
+
+        allow read, delete: if yetkili(sunucu(sid), 1);
+        allow create: if uyeMi(sid)
+          && request.resource.data.keys().hasOnly(
+               ['sikayetEden', 'kanal', 'mesaj', 'hedef', 'metin', 'sebep', 'zaman'])
+          && request.resource.data.sikayetEden == request.auth.uid
+          && request.resource.data.kanal is string
+          && request.resource.data.mesaj is string
+          && id == request.resource.data.kanal + '_' + request.resource.data.mesaj + '_' + request.auth.uid
+          && request.resource.data.hedef != request.auth.uid
+          && gecerliAd(request.resource.data.sebep, 0, 300)
+          && request.resource.data.zaman == request.time
+          && sikayetMesaji().yazar == request.resource.data.hedef
+          && sikayetMesaji().metin == request.resource.data.metin;
+        allow update: if false;
       }
     }
 

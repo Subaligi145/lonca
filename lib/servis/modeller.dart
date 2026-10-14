@@ -48,6 +48,23 @@ class Profil {
   }
 }
 
+/// Sunucudaki rütbe; sıra önemli (büyük olan küçüğü yönetir).
+///   moderatör: mesaj siler, üye atar, şikâyetleri görür
+///   yönetici:  + kanalları ve sunucu adını yönetir, yasaklar
+///   sahip:     + rol verir, sunucuyu siler
+enum Rol {
+  uye('Üye'),
+  moderator('Moderatör'),
+  yonetici('Yönetici'),
+  sahip('Sunucu sahibi');
+
+  final String ad;
+  const Rol(this.ad);
+
+  bool operator >=(Rol r) => index >= r.index;
+  bool operator >(Rol r) => index > r.index;
+}
+
 class Sunucu {
   final String id;
   final String ad;
@@ -58,6 +75,9 @@ class Sunucu {
   /// Kanal kimliği -> o kanala yazılan son mesajın zamanı (okunmamış için).
   final Map<String, DateTime> kanalSon;
 
+  /// uid -> 'yonetici' | 'moderator'. Haritada olmayan üye sıradan üyedir.
+  final Map<String, String> roller;
+
   const Sunucu({
     required this.id,
     required this.ad,
@@ -65,6 +85,7 @@ class Sunucu {
     required this.davetKodu,
     required this.uyeler,
     this.kanalSon = const {},
+    this.roller = const {},
   });
 
   factory Sunucu.belgeden(Belge b) {
@@ -76,8 +97,21 @@ class Sunucu {
       davetKodu: v['davetKodu'] as String,
       uyeler: List<String>.from(v['uyeler'] as List),
       kanalSon: _zamanHaritasi(v['kanalSon']),
+      roller: Map<String, String>.from(v['roller'] as Map? ?? const {}),
     );
   }
+
+  Rol rol(String uid) {
+    if (uid == sahip) return Rol.sahip;
+    return switch (roller[uid]) {
+      'yonetici' => Rol.yonetici,
+      'moderator' => Rol.moderator,
+      _ => Rol.uye,
+    };
+  }
+
+  /// [kim], [hedef] üzerinde moderasyon yapabilir mi (atma, yasaklama, rol)?
+  bool ustunMu(String kim, String hedef) => rol(kim) > rol(hedef);
 
   /// Okuma işaretlerine göre okunmamış mesajı olan kanallar.
   /// [anahtar] kanal kimliğinden okuma işareti anahtarını üretir.
@@ -209,5 +243,61 @@ class Dm {
     if (son == null) return false;
     final okuma = okundu[ben];
     return okuma == null || son.isAfter(okuma);
+  }
+}
+
+class Yasak {
+  final String uid;
+  final String yasaklayan;
+  final DateTime? zaman;
+
+  const Yasak({required this.uid, required this.yasaklayan, this.zaman});
+
+  factory Yasak.belgeden(Belge b) {
+    final v = b.data()!;
+    return Yasak(
+      uid: b.id,
+      yasaklayan: v['yasaklayan'] as String,
+      zaman: _zaman(v['zaman']),
+    );
+  }
+}
+
+/// Bir kanal mesajı için moderatörlere giden şikâyet.
+class Sikayet {
+  final String id;
+  final String sikayetEden;
+  final String kanal;
+  final String mesaj;
+  final String hedef;
+
+  /// Şikâyet anındaki mesaj metni (mesaj sonradan silinse de görünsün).
+  final String metin;
+  final String sebep;
+  final DateTime? zaman;
+
+  const Sikayet({
+    required this.id,
+    required this.sikayetEden,
+    required this.kanal,
+    required this.mesaj,
+    required this.hedef,
+    required this.metin,
+    required this.sebep,
+    this.zaman,
+  });
+
+  factory Sikayet.belgeden(Belge b) {
+    final v = b.data()!;
+    return Sikayet(
+      id: b.id,
+      sikayetEden: v['sikayetEden'] as String,
+      kanal: v['kanal'] as String,
+      mesaj: v['mesaj'] as String,
+      hedef: v['hedef'] as String,
+      metin: v['metin'] as String,
+      sebep: v['sebep'] as String,
+      zaman: _zaman(v['zaman']),
+    );
   }
 }

@@ -39,6 +39,25 @@ void main() {
     expect(s.okunmamisKanallar(okunan, (k) => 's_$k'), {'yeni', 'hic'});
   });
 
+  test('roller rütbeye göre sıralanır', () {
+    const s = Sunucu(
+      id: 's',
+      ad: 'x',
+      sahip: 'sahip',
+      davetKodu: 'ABCDEFGH',
+      uyeler: ['sahip', 'yon', 'mod', 'uye'],
+      roller: {'yon': 'yonetici', 'mod': 'moderator', 'uye': 'bilinmeyen'},
+    );
+    expect(s.rol('sahip'), Rol.sahip);
+    expect(s.rol('yon'), Rol.yonetici);
+    expect(s.rol('mod'), Rol.moderator);
+    expect(s.rol('uye'), Rol.uye);
+    expect(s.ustunMu('mod', 'uye'), isTrue);
+    expect(s.ustunMu('mod', 'yon'), isFalse);
+    expect(s.ustunMu('yon', 'yon'), isFalse);
+    expect(s.ustunMu('yon', 'sahip'), isFalse);
+  });
+
   test('paneller derlenir', () {
     expect(SunucuRayi, isNotNull);
   });

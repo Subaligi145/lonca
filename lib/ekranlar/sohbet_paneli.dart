@@ -19,6 +19,10 @@ abstract class SohbetKaynagi {
   Future<void> gonder(String metin, String yazarAd);
   Future<void> sil(String mesajId);
   bool silebilir(Mesaj m);
+
+  /// Moderatörlere şikâyet (yalnızca sunucu kanallarında, başkasının mesajı).
+  bool sikayetEdilebilir(Mesaj m);
+  Future<void> sikayetEt(Mesaj m, String sebep);
   Future<void> okundu();
   Widget baslangic();
 
@@ -57,7 +61,12 @@ class KanalKaynagi implements SohbetKaynagi {
       _servis.mesajSil(sunucu.id, kanal.id, mesajId);
   @override
   bool silebilir(Mesaj m) =>
-      m.yazar == _servis.uid || sunucu.sahip == _servis.uid;
+      m.yazar == _servis.uid || sunucu.rol(_servis.uid) >= Rol.moderator;
+  @override
+  bool sikayetEdilebilir(Mesaj m) => m.yazar != _servis.uid;
+  @override
+  Future<void> sikayetEt(Mesaj m, String sebep) =>
+      _servis.sikayetEt(sunucu.id, kanal.id, m, sebep);
   @override
   Future<void> okundu() => _servis.kanalOkundu(sunucu.id, kanal.id);
   @override
@@ -117,6 +126,12 @@ class DmKaynagi implements SohbetKaynagi {
   Future<void> sil(String mesajId) => _servis.dmMesajSil(dmId, mesajId);
   @override
   bool silebilir(Mesaj m) => m.yazar == _servis.uid;
+  // Özel mesajlarda moderatör yok; istenmeyen kişi engellenir.
+  @override
+  bool sikayetEdilebilir(Mesaj m) => false;
+  @override
+  Future<void> sikayetEt(Mesaj m, String sebep) =>
+      throw UnsupportedError('DM şikâyeti yok');
   @override
   Future<void> okundu() => _servis.dmOkundu(dmId);
   @override
@@ -154,6 +169,9 @@ class SohbetPaneli extends StatefulWidget {
   /// Başlığa dokununca (ör. DM'de kişi kartı).
   final VoidCallback? onBaslik;
 
+  /// Mesajdaki avatar ya da ada dokununca (kişi kartı için uid).
+  final ValueChanged<String>? onKisi;
+
   const SohbetPaneli({
     super.key,
     required this.kaynak,
@@ -164,6 +182,7 @@ class SohbetPaneli extends StatefulWidget {
     this.onMenu,
     this.onUyeler,
     this.onBaslik,
+    this.onKisi,
   });
 
   @override
@@ -299,6 +318,15 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
               title: const Text('Metni kopyala'),
               onTap: () => Navigator.pop(context, 'kopyala'),
             ),
+            if (kaynak.sikayetEdilebilir(m))
+              ListTile(
+                leading: const Icon(Icons.flag_outlined, color: Renk.tehlike),
+                title: const Text(
+                  'Mesajı şikâyet et',
+                  style: TextStyle(color: Renk.tehlike),
+                ),
+                onTap: () => Navigator.pop(context, 'sikayet'),
+              ),
             if (kaynak.silebilir(m))
               ListTile(
                 leading: const Icon(Icons.delete_outline, color: Renk.tehlike),
@@ -318,6 +346,19 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
       if (mounted) bildir(context, 'Kopyalandı.');
     } else if (secim == 'sil') {
       await dene(context, () => kaynak.sil(m.id));
+    } else if (secim == 'sikayet') {
+      final sebep = await metinSor(
+        context,
+        baslik: 'Mesajı şikâyet et',
+        ipucu: 'Sebep (isteğe bağlı)',
+        onay: 'Şikâyet et',
+        enAz: 0,
+        enCok: 300,
+      );
+      if (sebep == null || !mounted) return;
+      if (await dene(context, () => kaynak.sikayetEt(m, sebep)) && mounted) {
+        bildir(context, 'Şikâyetin sunucu moderatörlerine iletildi.');
+      }
     }
   }
 
@@ -528,6 +569,9 @@ class _SohbetPaneliState extends State<SohbetPaneli> {
                 ad: ad,
                 devam: devam,
                 onMenu: () => _mesajMenusu(m),
+                onKisi: widget.onKisi == null
+                    ? null
+                    : () => widget.onKisi!(m.yazar),
               ),
           ],
         );
@@ -648,12 +692,14 @@ class _MesajSatiri extends StatefulWidget {
   final String ad;
   final bool devam;
   final VoidCallback onMenu;
+  final VoidCallback? onKisi;
 
   const _MesajSatiri({
     required this.mesaj,
     required this.ad,
     required this.devam,
     required this.onMenu,
+    this.onKisi,
   });
 
   @override
@@ -662,6 +708,15 @@ class _MesajSatiri extends StatefulWidget {
 
 class _MesajSatiriState extends State<_MesajSatiri> {
   bool _uzerinde = false;
+
+  Widget _tiklanir(Widget w) {
+    final onKisi = widget.onKisi;
+    if (onKisi == null) return w;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(onTap: onKisi, child: w),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -697,7 +752,7 @@ class _MesajSatiriState extends State<_MesajSatiri> {
                               ),
                             )
                           : null)
-                    : Avatar(uid: m.yazar, ad: widget.ad),
+                    : _tiklanir(Avatar(uid: m.yazar, ad: widget.ad)),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -711,12 +766,14 @@ class _MesajSatiriState extends State<_MesajSatiri> {
                             textBaseline: TextBaseline.alphabetic,
                             children: [
                               Flexible(
-                                child: Text(
-                                  widget.ad,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: avatarRengi(m.yazar),
-                                    fontWeight: FontWeight.w700,
+                                child: _tiklanir(
+                                  Text(
+                                    widget.ad,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: avatarRengi(m.yazar),
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                 ),
                               ),

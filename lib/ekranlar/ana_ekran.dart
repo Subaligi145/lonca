@@ -42,6 +42,11 @@ class _AnaEkranState extends State<AnaEkran> {
   StreamSubscription<List<Kanal>>? _kanalAboneligi;
   List<Kanal>? _kanallar;
 
+  // Seçili sunucunun açık şikâyetleri (yalnızca moderatör+ izler)
+  String? _sikayetSunucusu;
+  StreamSubscription<List<Sikayet>>? _sikayetAboneligi;
+  int _sikayetSayisi = 0;
+
   // Seçim
   bool _anaSayfa = false;
   String? _seciliSunucu;
@@ -101,6 +106,7 @@ class _AnaEkranState extends State<AnaEkran> {
       a.cancel();
     }
     _kanalAboneligi?.cancel();
+    _sikayetAboneligi?.cancel();
     _saat?.cancel();
     _yasam.dispose();
     _depo
@@ -117,6 +123,22 @@ class _AnaEkranState extends State<AnaEkran> {
     _kanalAboneligi = _servis
         .kanallar(sid)
         .listen((k) => setState(() => _kanallar = k), onError: (_) {});
+  }
+
+  /// [sid] null ise (sunucu yok ya da yetkim yok) izleme bırakılır.
+  void _sikayetleriIzle(String? sid) {
+    if (_sikayetSunucusu == sid) return;
+    _sikayetSunucusu = sid;
+    _sikayetSayisi = 0;
+    _sikayetAboneligi?.cancel();
+    _sikayetAboneligi = sid == null
+        ? null
+        : _servis
+              .sikayetler(sid)
+              .listen(
+                (l) => setState(() => _sikayetSayisi = l.length),
+                onError: (_) {},
+              );
   }
 
   // ---------- Seçim ----------
@@ -161,7 +183,8 @@ class _AnaEkranState extends State<AnaEkran> {
     if (sid != null) _sunucuSec(sid);
   }
 
-  void _kisiGoster(Profil p) {
+  /// [sunucu] verilirse kartta rol ve yönetim düğmeleri de çıkar.
+  void _kisiGoster(Profil p, {Sunucu? sunucu}) {
     Arkadaslik? iliski;
     for (final a in _arkadasliklar) {
       if (a.diger == p.uid) iliski = a;
@@ -172,6 +195,7 @@ class _AnaEkranState extends State<AnaEkran> {
       iliski: iliski,
       engelli: _engellenen.contains(p.uid),
       onMesaj: _mesajAt,
+      sunucu: sunucu,
     );
   }
 
@@ -263,6 +287,10 @@ class _AnaEkranState extends State<AnaEkran> {
         final Widget orta;
         Widget? uyePaneli;
 
+        _sikayetleriIzle(
+          aktif != null && aktif.rol(ben) >= Rol.moderator ? aktif.id : null,
+        );
+
         if (aktif == null) {
           // Ana sayfa: arkadaşlar + özel mesajlar
           solPanel = AnaPaneli(
@@ -304,6 +332,9 @@ class _AnaEkranState extends State<AnaEkran> {
               engellenenler: _engellenen,
               onMenu: menu,
               onBaslik: p == null ? null : () => _kisiGoster(p),
+              onKisi: (uid) {
+                if (_depo[uid] case final k?) _kisiGoster(k);
+              },
             );
           }
         } else {
@@ -323,7 +354,9 @@ class _AnaEkranState extends State<AnaEkran> {
             kanallar: kanallar,
             seciliKanalId: kanal?.id,
             profil: profil,
+            profiller: _depo,
             okunmamis: okunmamis,
+            sikayetSayisi: _sikayetSayisi,
             onKanalSec: (kid) => _kanalSec(sunucu.id, kid),
           );
           final kaynak = kanal == null ? null : KanalKaynagi(sunucu, kanal);
@@ -338,11 +371,14 @@ class _AnaEkranState extends State<AnaEkran> {
             onUyeler: uyeSabit
                 ? null
                 : () => _iskelet.currentState?.openEndDrawer(),
+            onKisi: (uid) {
+              if (_depo[uid] case final k?) _kisiGoster(k, sunucu: sunucu);
+            },
           );
           uyePaneli = UyePaneli(
             sunucu: sunucu,
             profiller: _depo,
-            onKisi: _kisiGoster,
+            onKisi: (p) => _kisiGoster(p, sunucu: sunucu),
           );
         }
 

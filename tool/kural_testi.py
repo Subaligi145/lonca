@@ -395,6 +395,129 @@ def main():
     bekle("istek beklerken engellenirse kabul edilemez",
           yaz(t_ayse, [(f"arkadasliklar/{cid}", {"durum": "kabul"})], guncelle=True), False)
 
+    # ---------- Roller ve moderasyon ----------
+    deniz, t_deniz = kullanici("deniz@test.com")
+    yaz(t_deniz, [(f"kullanicilar/{deniz}", {"ad": "Deniz"})])
+    S = "sunucular/s4"
+    yaz(t_ali, [(S, {**sunucu, "davetKodu": "MODS4444"}),
+                ("davetler/MODS4444", {"sunucuId": "s4"}),
+                (f"{S}/kanallar/k1", {"ad": "genel", "sira": 0})])
+
+    def katil(token, uid):
+        return yaz(token, [(S, {"sonKod": "MODS4444"})],
+                   dizi_ekle=(S, "uyeler", uid), guncelle=True)
+
+    for t, u in [(t_ayse, ayse), (t_can, can), (t_kotu, kotu), (t_deniz, deniz)]:
+        katil(t, u)
+
+    def rol_ver(token, hedefler, rol):
+        return yaz(token, [(S, {"roller": {h: rol for h in hedefler} if rol else {}})],
+                   guncelle=True, maske={S: [f"roller.`{h}`" for h in hedefler]})
+
+    def at(token, hedef, uyeler_sonra, rolu_sil=True):
+        alanlar_ = ["uyeler", "sonAtilan"] + ([f"roller.`{hedef}`"] if rolu_sil else [])
+        return yaz(token, [(S, {"uyeler": uyeler_sonra, "sonAtilan": hedef})],
+                   guncelle=True, maske={S: alanlar_})
+
+    def mesaj(token, uid, ad, mid, metin="selam"):
+        yol = f"{S}/kanallar/k1/mesajlar/{mid}"
+        return yaz(token, [(yol, {"yazar": uid, "yazarAd": ad, "metin": metin})],
+                   sunucu_zamani=[(yol, "zaman")])
+
+    bekle("üye kendine rol veremez", rol_ver(t_ayse, [ayse], "yonetici"), False)
+    bekle("sahip yönetici atar", rol_ver(t_ali, [ayse], "yonetici"), True)
+    bekle("geçersiz rol verilemez", rol_ver(t_ali, [kotu], "kral"), False)
+    bekle("üye olmayana rol verilemez", rol_ver(t_ali, ["yabanci"], "moderator"), False)
+    bekle("sahip kendine rol yazamaz", rol_ver(t_ali, [ali], "moderator"), False)
+    bekle("yönetici rol veremez", rol_ver(t_ayse, [can], "moderator"), False)
+    bekle("tek seferde iki rol değişmez", rol_ver(t_ali, [can, kotu], "moderator"), False)
+    bekle("sahip moderatör atar", rol_ver(t_ali, [can], "moderator"), True)
+
+    bekle("yönetici kanal açar",
+          yaz(t_ayse, [(f"{S}/kanallar/k2", {"ad": "duyuru", "sira": 1})]), True)
+    bekle("moderatör kanal açamaz",
+          yaz(t_can, [(f"{S}/kanallar/k3", {"ad": "x", "sira": 2})]), False)
+    bekle("yönetici kanal siler (kanalSon anahtarıyla)",
+          yaz(t_ayse, [(S, {})], guncellenecek=[S], maske={S: ["kanalSon.k2"]},
+              sil=[f"{S}/kanallar/k2"]), True)
+    bekle("yönetici sunucu adını değiştirir",
+          yaz(t_ayse, [(S, {"ad": "Yeni Ad"})], guncelle=True), True)
+    bekle("moderatör sunucu adını değiştiremez",
+          yaz(t_can, [(S, {"ad": "Benim"})], guncelle=True), False)
+
+    mesaj(t_kotu, kotu, "Kötü", "m1")
+    mesaj(t_kotu, kotu, "Kötü", "m2", "çok kaba bir mesaj")
+    bekle("moderatör başkasının mesajını siler",
+          yaz(t_can, [], sil=[f"{S}/kanallar/k1/mesajlar/m1"]), True)
+    bekle("üye başkasının mesajını silemez",
+          yaz(t_deniz, [], sil=[f"{S}/kanallar/k1/mesajlar/m2"]), False)
+
+    # Şikâyetler
+    def sikayet(token, kim, mid="m2", hedef=kotu, metin="çok kaba bir mesaj", sid_=None):
+        id_ = sid_ or f"k1_{mid}_{kim}"
+        yol = f"{S}/sikayetler/{id_}"
+        return yaz(token, [(yol, {"sikayetEden": kim, "kanal": "k1", "mesaj": mid,
+                                  "hedef": hedef, "metin": metin, "sebep": "hakaret"})],
+                   sunucu_zamani=[(yol, "zaman")])
+
+    bekle("üye mesajı şikâyet eder", sikayet(t_deniz, deniz), True)
+    bekle("aynı mesaj ikinci kez şikâyet edilemez", sikayet(t_deniz, deniz), False)
+    bekle("uydurma metinle şikâyet edilemez", sikayet(t_ayse, ayse, metin="uydurma"), False)
+    bekle("yazarı yanlış gösteren şikâyet reddedilir", sikayet(t_ayse, ayse, hedef=deniz), False)
+    bekle("şikâyet kimliği kurala uymalı", sikayet(t_ayse, ayse, sid_="rastgele"), False)
+    bekle("kendi mesajı şikâyet edilemez", sikayet(t_kotu, kotu), False)
+    bekle("üye şikâyetleri okuyamaz", oku(t_deniz, f"{S}/sikayetler/k1_m2_{deniz}"), False)
+    bekle("moderatör şikâyetleri okur", oku(t_can, f"{S}/sikayetler/k1_m2_{deniz}"), True)
+
+    # Atma
+    bekle("moderatör üye atar", at(t_can, deniz, [ali, ayse, can, kotu]), True)
+    bekle("atılan davet koduyla geri döner", katil(t_deniz, deniz), True)
+    bekle("üye kimseyi atamaz", at(t_kotu, deniz, [ali, ayse, can, kotu]), False)
+    bekle("moderatör yöneticiyi atamaz", at(t_can, ayse, [ali, can, kotu, deniz]), False)
+    bekle("sahip atılamaz", at(t_ayse, ali, [ayse, can, kotu, deniz]), False)
+    bekle("atarken başkası listeden çıkarılamaz", at(t_can, deniz, [ali, ayse, can]), False)
+
+    # Yasaklama
+    def yasakla(token, kim, hedef, uyeler_sonra=None):
+        yol = f"{S}/yasaklar/{hedef}"
+        yazimlar = [(yol, {"yasaklayan": kim})]
+        maske = {}
+        if uyeler_sonra is not None:
+            yazimlar.append((S, {"uyeler": uyeler_sonra, "sonAtilan": hedef}))
+            maske = {S: ["uyeler", "sonAtilan", f"roller.`{hedef}`"]}
+        return yaz(token, yazimlar, sunucu_zamani=[(yol, "zaman")],
+                   guncellenecek=[S], maske=maske)
+
+    bekle("moderatör yasaklayamaz", yasakla(t_can, can, deniz, [ali, ayse, can, kotu]), False)
+    bekle("yasak, kişi atılmadan açılamaz", yasakla(t_ayse, ayse, deniz), False)
+    bekle("yönetici sahibi yasaklayamaz", yasakla(t_ayse, ayse, ali, [ayse, can, kotu, deniz]), False)
+    bekle("yönetici yasaklar (atma ile tek batch)",
+          yasakla(t_ayse, ayse, kotu, [ali, ayse, can, deniz]), True)
+    bekle("yasaklı davet koduyla dönemez", katil(t_kotu, kotu), False)
+    bekle("yasaklı kendi yasağını görür", oku(t_kotu, f"{S}/yasaklar/{kotu}"), True)
+    bekle("yasaklı şikâyet edemez", sikayet(t_kotu, kotu, hedef=deniz), False)
+    bekle("üye yasakları göremez", oku(t_deniz, f"{S}/yasaklar/{kotu}"), False)
+    bekle("moderatör yasakları listeler",
+          sorgu(t_can, "yasaklar", "yasaklayan", "EQUAL", ayse, S), True)
+    bekle("moderatör yasağı kaldıramaz", yaz(t_can, [], sil=[f"{S}/yasaklar/{kotu}"]), False)
+    bekle("yönetici yasağı kaldırır", yaz(t_ayse, [], sil=[f"{S}/yasaklar/{kotu}"]), True)
+    bekle("yasağı kalkan geri döner", katil(t_kotu, kotu), True)
+    bekle("moderatör şikâyeti kapatır", yaz(t_can, [], sil=[f"{S}/sikayetler/k1_m2_{deniz}"]), True)
+
+    # Rol temizliği
+    bekle("rolü silinmeden atılamaz",
+          at(t_ali, can, [ali, ayse, deniz, kotu], rolu_sil=False), False)
+    bekle("sahip moderatörü atar (rolüyle)", at(t_ali, can, [ali, ayse, deniz, kotu]), True)
+    bekle("atılan moderatör artık mesaj silemez",
+          yaz(t_can, [], sil=[f"{S}/kanallar/k1/mesajlar/m2"]), False)
+    bekle("rolü silinmeden ayrılamaz",
+          yaz(t_ayse, [(S, {"uyeler": [ali, deniz, kotu]})], guncelle=True), False)
+    bekle("yönetici rolüyle birlikte ayrılır",
+          yaz(t_ayse, [(S, {"uyeler": [ali, deniz, kotu]})], guncelle=True,
+              maske={S: ["uyeler", f"roller.`{ayse}`"]}), True)
+    bekle("sahip rolü geri alır",
+          (rol_ver(t_ali, [deniz], "moderator"), rol_ver(t_ali, [deniz], None))[1], True)
+
     print(f"\n{sum(sonuclar)}/{len(sonuclar)} test geçti")
     sys.exit(0 if all(sonuclar) else 1)
 
